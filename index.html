@@ -1,0 +1,3261 @@
+<!DOCTYPE html>
+<!-- Created: 2026-07-28 -->
+<!-- Sheffield Shield 11-0 (v6) - single self-contained web app. See README.md to put it online.
+     Lineage: v2 built the 515-player pool and the movable-slot draft; v3 rescaled
+     ratings by first-class record and merged the reels into one respin; v4 shipped
+     the single-screen results.
+
+     v6 is three fixes on top of v5:
+
+       - The cricket. v5's declaration test asked whether a target beat the LARGER
+         of two bounds, one of which grew with the overs left, so over a long
+         fourth innings nothing under seven hundred looked safe. Captains stopped
+         declaring, batted the third innings out instead, and one match in seven
+         produced an undeclared 400-plus - the reported "500, bowl them out for
+         250, then 500 again". The bound is now the smaller of the two, the third
+         innings is capped in overs and in runs, partnerships are tighter so the
+         tails are thinner, and batting a long way behind now costs runs.
+       - Weather. Overs lost to rain, drawn per match before a ball is bowled.
+         Roughly half of all matches lose some, a few lose days, and a draw that
+         lost thirty or more is reported as rain affected rather than as a generic
+         draw. Draws now run at about 44% across the competition, which is a
+         Sheffield Shield season.
+       - The record in the season header is computed in the model, final included,
+         so eleven from eleven can no longer display as 10-0-0.
+       - Respins come two ways: two that reroll both reels, or one for the state
+         and one for the era. Chosen on the front page.
+
+     v5 rebuilt the parts underneath the UI. See the vault notes beside this file
+     for the reasoning; the short version:
+
+       - The season is no longer a coin flip per match. Every game is a four-innings
+         model with an opponent, a venue, a pitch and an overs budget. You win by
+         taking 20 wickets in time, draw by running out of clock, and lose because
+         your batting or your spine failed - not because your attack was good.
+       - The whole competition is simulated, not just your games. Six teams, thirty
+         matches, real Sheffield Shield points (6 for an outright win, 1 for a draw)
+         plus batting and bowling bonus points. Top two play the final and first
+         place hosts it. Miss the top two and there is no final to play.
+       - Respins are an allowance for the entire draft, not a per-round one.
+       - Ratings re-spread across the full scale; all-rounders and keepers rebuilt.
+       - Reach the final at 10-0 and you are offered the final played out in full.
+
+     The logic lives in the first script block, the one tagged id="core", and it is
+     pure - no DOM, no globals from the UI. sim-test.js next to this file lifts that
+     block straight out of the HTML and runs it under Node, so the harness and the
+     browser can never drift apart.
+
+     (Do not write the core block's opening tag anywhere in this comment. The
+     extractor searches for it literally and would find the mention instead.) -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Draft 11 real Sheffield Shield cricketers from random state + era spins and chase the perfect 11-0 season.">
+<title>Sheffield Shield 11-0</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏏</text></svg>">
+<style>
+  :root{
+    --bg:#f6f7f9; --card:#ffffff; --ink:#161d2b; --muted:#68707d;
+    --crimson:#b3252c; --navy:#161d2b; --gold:#d4a02a; --purple:#6b4fbb;
+    --line:#e5e8ee; --good:#2f9e56; --warn:#c9812a; --bad:#c0392b;
+    --radius:14px; --shadow:0 1px 2px rgba(20,29,43,.06),0 8px 24px rgba(20,29,43,.06);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    background:var(--bg);color:var(--ink);line-height:1.45;-webkit-font-smoothing:antialiased}
+  a{color:var(--crimson)}
+  .wrap{max-width:1080px;margin:0 auto;padding:20px 16px 64px}
+  header.top{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:14px}
+  h1{font-size:26px;margin:0;letter-spacing:-.4px}
+  h1 .no{color:var(--crimson)}
+  .sub{color:var(--muted);font-size:13px;margin-top:3px}
+  .grid{display:grid;grid-template-columns:1fr 340px;gap:18px;align-items:start}
+  @media(max-width:860px){.grid{grid-template-columns:1fr}}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow)}
+  .pad{padding:16px}
+  /* start page */
+  .start{position:fixed;inset:0;background:var(--bg);z-index:30;display:flex;align-items:center;justify-content:center;padding:16px;overflow:auto}
+  .start.gone{display:none}
+  .scard{max-width:540px;width:100%;text-align:center}
+  .scard h1{font-size:34px}
+  .scard .sub{font-size:14px;margin:8px 0 22px}
+  .modes{display:flex;gap:12px;margin-bottom:16px}
+  @media(max-width:480px){.modes{flex-direction:column}}
+  .modecard{flex:1;background:#fff;border:2px solid var(--line);border-radius:12px;padding:16px 14px;cursor:pointer;text-align:left;transition:.12s}
+  .modecard b{display:block;font-size:15px;margin-bottom:4px}
+  .modecard span{font-size:12.5px;color:var(--muted)}
+  .modecard.on{border-color:var(--crimson);box-shadow:0 4px 14px rgba(179,37,44,.12)}
+  /* section label above each pair of cards — two choices now, so each needs saying */
+  .seclab{font-size:9.5px;text-transform:uppercase;letter-spacing:1px;color:var(--muted);
+          font-weight:800;text-align:left;margin:0 0 7px}
+  /* the two split-respin icons, shown on the card and again on the buttons */
+  .rmini{display:flex;align-items:center;gap:5px;margin-top:7px;font-size:11.5px;font-weight:700;color:var(--navy)}
+  .ri{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;flex:none}
+  .ri svg{width:100%;height:100%;display:block}
+  .startfoot{font-size:11px;color:var(--muted);margin-top:20px}
+  /* reels */
+  .reels{display:flex;gap:14px;align-items:stretch;justify-content:center;margin:6px 0 4px}
+  .reel{flex:1;min-height:110px;border-radius:12px;border:3px solid;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;background:#fff;padding:12px 10px}
+  .reel .k{font-size:11px;text-transform:uppercase;letter-spacing:1px;font-weight:700;opacity:.85;display:flex;align-items:center;gap:7px}
+  .reel .v{font-size:22px;font-weight:800;margin-top:6px;letter-spacing:-.3px}
+  .reel .n{font-size:12px;color:var(--muted);margin-top:2px}
+  .reel.state{border-color:var(--gold)}
+  .reel.state .k{color:#a07a1c}
+  .reel.era{border-color:var(--purple)}
+  .reel.era .k{color:var(--purple)}
+  .reel.spinning .v{filter:blur(.4px);opacity:.85}
+  .respinbtn{display:block;width:100%;margin:10px 0 0;border:2px solid var(--crimson);border-radius:10px;background:#fff;color:var(--crimson);font-size:13px;font-weight:800;padding:9px;cursor:pointer}
+  .respinbtn:disabled{opacity:.32;cursor:default}
+  /* split respins: one button a reel, side by side, each carrying its own icon */
+  .rssplit{display:flex;gap:8px}
+  .respinbtn.half{display:flex;align-items:center;justify-content:center;gap:6px;padding:9px 6px;font-size:12px}
+  .respinbtn.half .ri{width:14px;height:14px}
+  .respinbtn.half.spent{border-color:var(--line);color:var(--muted)}
+  .respins{font-size:12px;color:var(--muted);text-align:center;margin-top:8px;font-weight:600}
+  .spinbtn{display:block;width:100%;margin:14px 0 4px;border:0;background:var(--crimson);color:#fff;font-size:16px;font-weight:800;letter-spacing:.5px;padding:14px;border-radius:12px;cursor:pointer;box-shadow:0 6px 16px rgba(179,37,44,.28)}
+  .spinbtn:disabled{opacity:.5;cursor:not-allowed;box-shadow:none}
+  .roundinfo{font-size:12px;color:var(--muted);text-align:center;margin-bottom:8px}
+  .roundinfo b{color:var(--ink)}
+  /* pool */
+  .pool-h{display:flex;justify-content:space-between;align-items:center;margin:12px 2px 8px}
+  .pool-h .t{font-weight:700;font-size:14px}
+  .pool{display:grid;grid-template-columns:repeat(auto-fill,minmax(185px,1fr));gap:8px}
+  .pl{border:1px solid var(--line);border-radius:10px;padding:8px 11px;cursor:pointer;background:#fff;transition:.12s}
+  .pl:hover{border-color:var(--crimson);transform:translateY(-1px)}
+  .pl .row{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+  .pl .nm{font-weight:700;font-size:13.5px;min-width:0}
+  .pl .ovr{font-size:15px;font-weight:800;color:var(--crimson);flex:none}
+  .pl .rl{font-size:11px;color:var(--muted);margin-top:1px}
+  .pl.off{opacity:.4;pointer-events:none;background:#f1f2f5}
+  .empty{color:var(--muted);font-size:13px;padding:14px;text-align:center}
+  /* xi panel */
+  .xi{background:var(--navy);color:#e9ecf3;border-radius:var(--radius);padding:14px;box-shadow:var(--shadow);position:sticky;top:12px}
+  .xi h2{font-size:14px;margin:0 0 4px;letter-spacing:.3px;color:#fff}
+  .xi .sc{font-size:11px;color:#9aa3b5;margin-bottom:10px}
+  .slot{display:flex;align-items:center;gap:9px;padding:7px 8px;border-radius:8px;margin-bottom:4px;background:rgba(255,255,255,.03);border-left:3px solid transparent}
+  .slot.spine{border-left-color:var(--gold);background:rgba(212,160,42,.07)}
+  .slot .num{width:20px;font-weight:800;color:#9aa3b5;font-size:13px;flex:none;text-align:center}
+  .slot .info{flex:1;min-width:0}
+  .slot .role{font-size:10px;text-transform:uppercase;letter-spacing:.6px;color:#8d96aa}
+  .slot .name{font-size:13px;font-weight:600;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .slot .name.blank{color:#5c6579;font-weight:500;font-style:italic}
+  .slot.eligible{cursor:pointer;outline:1.5px dashed rgba(212,160,42,.6)}
+  .slot.eligible:hover{background:rgba(212,160,42,.15)}
+  .slot.shuffle{outline-style:dotted}
+  .slot.movable{cursor:pointer}
+  .slot.movable:hover{background:rgba(255,255,255,.07)}
+  .slot.picked{background:rgba(179,37,44,.18);outline:1.5px solid var(--crimson)}
+  .slot.dropok{cursor:pointer;outline:1.5px dashed rgba(143,214,166,.75);background:rgba(143,214,166,.10)}
+  .slot.dropok:hover{background:rgba(143,214,166,.2)}
+  .slot .role .sw{color:var(--gold);letter-spacing:.4px}
+  .flags{margin-top:10px;font-size:11.5px}
+  .flag{display:flex;gap:6px;align-items:flex-start;color:#ffd9a0;margin-top:4px}
+  .flag.ok{color:#a8e6bf}
+  .bars{margin-top:12px}
+  .bar{margin-bottom:7px}
+  .bar .bl{display:flex;justify-content:space-between;font-size:10.5px;color:#9aa3b5;margin-bottom:2px;text-transform:uppercase;letter-spacing:.5px}
+  .bar .track{height:7px;background:rgba(255,255,255,.08);border-radius:5px;overflow:hidden}
+  .bar .fill{height:100%;border-radius:5px}
+  .btnrow{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+  .btn{border:0;border-radius:10px;padding:10px 14px;font-weight:700;font-size:13px;cursor:pointer}
+  .btn.primary{background:var(--crimson);color:#fff;flex:1}
+  .btn.ghost{background:#eef0f4;color:var(--ink)}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
+  /* ===== season results: one screen, nothing below the fold ===== */
+  body.results-open{overflow:hidden}
+  .season{display:none}
+  .season.show{
+    display:grid;height:100dvh;padding:12px 16px 10px;gap:9px;
+    grid-template-columns:200px minmax(0,1fr) 258px;
+    grid-template-rows:auto auto minmax(0,1fr) auto;
+    grid-template-areas:"head head head" "form form form" "xi tiles verdict" "foot foot foot";
+  }
+  .vhead{grid-area:head;display:flex;align-items:baseline;justify-content:space-between;gap:14px;flex-wrap:wrap;
+    border-bottom:1px solid var(--line);padding-bottom:7px}
+  .vhead h1{font-size:clamp(17px,2.4vw,23px);letter-spacing:-.4px}
+  .vhead .rec{font-size:clamp(22px,3.4vw,32px);font-weight:800;letter-spacing:-1px;line-height:1;
+    opacity:0;transform:translateY(-8px);transition:opacity .5s ease,transform .5s ease}
+  .vhead .rec.in{opacity:1;transform:none}
+  .vhead .rec .d{color:var(--warn)} .vhead .rec .l{color:var(--bad)}
+  .vhead .tier{display:flex;align-items:center;gap:7px;font-size:15px;font-weight:800}
+  .vhead .tier .ic{font-size:22px}
+  /* form guide strip */
+  .formstrip{grid-area:form;display:flex;gap:5px;align-items:center;flex-wrap:wrap}
+  .formstrip .fl{font-size:10px;letter-spacing:1px;text-transform:uppercase;color:var(--muted);font-weight:700;margin-right:3px}
+  .fsq{width:24px;height:24px;border-radius:6px;display:grid;place-items:center;font-size:11.5px;font-weight:800;color:#fff;flex:none;
+    opacity:0;transform:translateY(-12px);transition:opacity .34s ease,transform .34s ease}
+  .fsq.in{opacity:1;transform:none}
+  .fsq.w{background:var(--good)} .fsq.d{background:var(--warn)} .fsq.l{background:var(--bad)}
+  .fsq.fin{width:30px;height:30px;font-size:13px;box-shadow:0 0 0 2px #fff,0 0 0 4px currentColor}
+  /* XI card, left */
+  .vxi{grid-area:xi;background:var(--navy);color:#e9ecf3;border-radius:var(--radius);padding:9px 11px;overflow:auto;min-height:0}
+  .vxi h3,.vtiles h3{font-size:11px;text-transform:uppercase;letter-spacing:.9px;color:var(--muted);font-weight:700;margin-bottom:5px}
+  .vxi h3{color:#9aa3b5}
+  .vxi .x{display:flex;gap:6px;align-items:baseline;font-size:11.5px;padding:2px 0}
+  .vxi .x .n{width:13px;color:#8d96aa;flex:none;text-align:right;font-size:10px}
+  .vxi .x .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600;color:#fff}
+  .vxi .x .v{flex:none;color:#9aa3b5;font-size:10.5px}
+  .vxi .x.spine{border-left:2px solid var(--gold);margin-left:-11px;padding-left:9px}
+  .vxi .x.star .nm{color:var(--gold)}
+  /* match tiles, 3 across */
+  .vtiles{grid-area:tiles;display:flex;flex-direction:column;min-height:0}
+  .tilegrid{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;flex:1;min-height:0;align-content:start;overflow:auto}
+  .tile{background:#fff;border:1px solid var(--line);border-left:4px solid var(--line);border-radius:10px;padding:7px 9px;min-width:0;
+    opacity:0;transform:translateY(-12px);
+    transition:opacity .34s ease,transform .34s ease,box-shadow .15s ease,border-color .15s ease}
+  .tile.in{opacity:1;transform:none}
+  .tile .g{font-size:9.5px;text-transform:uppercase;letter-spacing:.7px;color:var(--muted);font-weight:700;display:flex;justify-content:space-between;gap:5px}
+  .tile .opp{font-size:12.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tile .r{font-size:14px;font-weight:800;letter-spacing:-.2px}
+  .tile .hl{font-size:10px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:1.2em}
+  .tile.w{border-left-color:var(--good)} .tile.w .r{color:var(--good)}
+  .tile.d{border-left-color:var(--warn)} .tile.d .r{color:var(--warn)}
+  .tile.l{border-left-color:var(--bad)}  .tile.l .r{color:var(--bad)}
+  .tile.w:hover,.tile.w:focus-visible{border-color:var(--good);box-shadow:0 0 0 1px var(--good),0 0 12px rgba(47,158,86,.35);outline:none}
+  .tile.d:hover,.tile.d:focus-visible{border-color:var(--warn);box-shadow:0 0 0 1px var(--warn),0 0 12px rgba(201,129,42,.35);outline:none}
+  .tile.l:hover,.tile.l:focus-visible{border-color:var(--bad); box-shadow:0 0 0 1px var(--bad), 0 0 12px rgba(192,57,43,.35);outline:none}
+  .tile[data-i]{cursor:pointer}
+  .tile.none{cursor:default}
+  .tile.fin{grid-column:span 3;border-left-width:6px;background:#fcfcfd}
+  .tile.fin .r{font-size:17px}
+  /* verdict column, right */
+  .vverdict{grid-area:verdict;display:flex;flex-direction:column;gap:7px;min-height:0;overflow:auto}
+  .pull{background:#fff;border:1px solid var(--line);border-left:4px solid var(--crimson);border-radius:10px;padding:9px 11px;font-size:13px;line-height:1.35}
+  .pull .lead{display:block;font-weight:800;font-size:14.5px;margin-bottom:3px}
+  .pull .risk{color:var(--bad);font-weight:700}
+  .statrow{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+  .statrow .o{background:#f6f7f9;border-radius:9px;padding:6px 4px;text-align:center}
+  .statrow .o .big{font-size:18px;font-weight:800;color:var(--crimson);line-height:1.1}
+  .statrow .o .lab{font-size:9.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.6px}
+  .leaders,.records{background:#fff;border:1px solid var(--line);border-radius:10px;padding:7px 10px;font-size:11.5px}
+  .leaders .lr,.records .lr{display:flex;justify-content:space-between;gap:7px;padding:2px 0}
+  .leaders .lr .k,.records .lr .k{color:var(--muted);font-size:9.5px;text-transform:uppercase;letter-spacing:.6px;flex:none}
+  .leaders .lr .v,.records .lr .v{text-align:right;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+  /* records broken — only ever present when the season actually produced one */
+  .records{border-left:4px solid var(--gold)}
+  .records h4{font-size:9.5px;text-transform:uppercase;letter-spacing:.7px;color:#a07a1c;font-weight:800;margin:0 0 3px}
+  .records .lr .v{color:var(--ink)}
+  /* final ladder */
+  .ladder{background:#fff;border:1px solid var(--line);border-radius:10px;padding:7px 10px}
+  .ladder h4{font-size:9.5px;text-transform:uppercase;letter-spacing:.7px;color:var(--muted);font-weight:700;margin:0 0 4px}
+  .lrow{display:flex;gap:7px;align-items:baseline;font-size:11.5px;padding:1.5px 0;border-radius:4px}
+  .lrow .pos{width:12px;color:var(--muted);font-size:10px;flex:none;text-align:right}
+  .lrow .tm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .lrow .wl{flex:none;color:var(--muted);font-size:10.5px;font-variant-numeric:tabular-nums}
+  .lrow .pt{flex:none;font-weight:700;width:34px;text-align:right;font-variant-numeric:tabular-nums}
+  .lrow.top{background:rgba(212,160,42,.10)}
+  .lrow.me{outline:1.5px solid var(--crimson);font-weight:700}
+  .lrow.me .tm{color:var(--crimson)}
+  .fsq.n{background:#c3c8d2}
+  .tile.none{border-left-color:#c3c8d2;background:#f4f5f8}
+  .tile.none .r{color:var(--muted)}
+  .respins.spent{color:var(--bad)}
+  .vfoot{grid-area:foot;display:flex;gap:8px;align-items:center;justify-content:center;flex-wrap:wrap;font-size:11px;color:var(--muted)}
+  [hidden]{display:none!important}
+  #btnSkip:focus-visible{outline:2px solid var(--crimson);outline-offset:2px}
+  /* Too short or too narrow to honour one screen — let it flow instead. */
+  @media (max-height:640px), (max-width:900px){
+    body.results-open{overflow:auto}
+    .season.show{height:auto;grid-template-columns:1fr;
+      grid-template-areas:"head" "form" "tiles" "xi" "verdict" "foot";padding-bottom:40px}
+    .tilegrid,.vxi,.vverdict{overflow:visible}
+  }
+  @media (max-width:560px){ .tilegrid{grid-template-columns:repeat(2,1fr)} .tile.fin{grid-column:span 2} }
+  @media (prefers-reduced-motion: reduce){ .fsq,.tile,.vhead .rec{transition:none;opacity:1;transform:none} }
+  /* ===== the detailed final (only ever reached at 10-0) ===== */
+  .offer{position:fixed;inset:0;z-index:40;background:rgba(22,29,43,.82);display:none;
+    align-items:center;justify-content:center;padding:18px}
+  .offer.show{display:flex}
+  .offercard{background:var(--card);border-radius:16px;max-width:430px;width:100%;padding:22px;text-align:center;
+    box-shadow:0 20px 60px rgba(0,0,0,.35)}
+  .offercard .rec{font-size:38px;font-weight:800;letter-spacing:-1.5px;color:var(--good);line-height:1}
+  .offercard h2{font-size:19px;margin:10px 0 6px}
+  .offercard .undef{font-size:13px;font-weight:700;color:var(--gold);margin:0 0 10px;line-height:1.45}
+  .offercard p{font-size:13.5px;color:var(--muted);margin:0 0 18px;line-height:1.5}
+  .offercard .btnrow{justify-content:center}
+  .playout{position:fixed;inset:0;z-index:41;background:var(--bg);overflow-y:auto;display:none;padding:20px 16px 90px}
+  .playout.show{display:block}
+  .po{max-width:640px;margin:0 auto}
+  .po h1{font-size:23px;letter-spacing:-.5px;margin:0 0 2px}
+  .po .whereis{font-size:12.5px;color:var(--muted);margin-bottom:16px}
+  .beat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:13px 15px;margin-bottom:9px;
+    opacity:0;transform:translateY(10px);transition:opacity .4s ease,transform .4s ease}
+  .beat.in{opacity:1;transform:none}
+  .beat .bh{font-size:10px;text-transform:uppercase;letter-spacing:1px;color:var(--muted);font-weight:700;margin-bottom:5px}
+  .beat .score{font-size:22px;font-weight:800;letter-spacing:-.5px}
+  .beat .score .ov{font-size:12px;font-weight:600;color:var(--muted);letter-spacing:0}
+  .beat .line{font-size:13px;margin-top:3px;line-height:1.5}
+  .beat .card{font-size:12.5px;margin-top:7px;font-variant-numeric:tabular-nums}
+  .beat .card .r{display:flex;justify-content:space-between;gap:10px;padding:1.5px 0}
+  .beat .card .r .who{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .beat .card .r .how{color:var(--muted);font-size:11.5px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .beat .card .r b{flex:none}
+  .beat.pitch{border-left:4px solid var(--gold)}
+  .beat.turn{border-left:4px solid var(--purple)}
+  .beat.chase{border-left:4px solid var(--crimson);background:#fffdfd}
+  .beat.verdict{border-left:4px solid var(--good);text-align:center;padding:20px}
+  .beat.verdict.lost{border-left-color:var(--bad)}
+  .beat.verdict.drew{border-left-color:var(--warn)}
+  .beat.verdict .ic{font-size:38px;line-height:1}
+  .beat.verdict .t{font-size:20px;font-weight:800;margin-top:5px}
+  .beat.verdict .s{font-size:13px;color:var(--muted);margin-top:5px;line-height:1.5}
+  .pofoot{position:fixed;left:0;right:0;bottom:0;padding:11px;background:linear-gradient(transparent,var(--bg) 32%);
+    display:flex;gap:8px;justify-content:center;z-index:42}
+  @media (prefers-reduced-motion: reduce){ .beat{transition:none;opacity:1;transform:none} }
+  /* ===== the scorecard, one per match, opened off a tile ===== */
+  .scm{position:fixed;inset:0;z-index:45;display:none;align-items:center;justify-content:center;padding:18px}
+  .scm.show{display:flex}
+  .scm .back{position:absolute;inset:0;background:rgba(22,29,43,.78)}
+  .sccard{position:relative;background:var(--card);border-radius:16px;max-width:620px;width:100%;
+    max-height:calc(100dvh - 36px);display:flex;flex-direction:column;box-shadow:0 20px 60px rgba(0,0,0,.35)}
+  .schead{padding:15px 46px 11px 18px;border-bottom:1px solid var(--line);flex:none}
+  .schead h2{font-size:18px;margin:0;letter-spacing:-.4px}
+  .schead .sub{margin-top:3px}
+  .schead .res{font-size:13px;font-weight:800;margin-top:5px}
+  .schead .res.w{color:var(--good)} .schead .res.d{color:var(--warn)} .schead .res.l{color:var(--bad)}
+  .scbody{padding:12px 18px 18px;overflow:auto;min-height:0}
+  .scclose{position:absolute;top:10px;right:10px;width:30px;height:30px;border:0;border-radius:8px;
+    background:#eef0f4;color:var(--ink);font-size:17px;font-weight:700;line-height:1;cursor:pointer;z-index:1}
+  .scclose:hover{background:#e2e5ec}
+  .scinn{margin-top:12px}
+  .scinn:first-child{margin-top:0}
+  .scinn .ih{display:flex;justify-content:space-between;align-items:baseline;gap:10px;
+    border-bottom:1px solid var(--line);padding-bottom:4px;margin-bottom:5px}
+  .scinn .ih .t{font-size:13.5px;font-weight:800}
+  .scinn .ih .t .no{font-size:9.5px;text-transform:uppercase;letter-spacing:.7px;color:var(--muted);font-weight:700;margin-right:5px}
+  .scinn .ih .sc{font-size:15px;font-weight:800;letter-spacing:-.3px;flex:none}
+  .scinn .ih .sc .ov{font-size:11px;font-weight:600;color:var(--muted);letter-spacing:0}
+  .sctab{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
+  .sctab th{font-size:9px;text-transform:uppercase;letter-spacing:.7px;color:var(--muted);font-weight:700;
+    text-align:right;padding:2px 0 3px}
+  .sctab th:first-child{text-align:left}
+  .sctab td{padding:2px 0;border-top:1px solid var(--line)}
+  .sctab td.nm{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:150px}
+  .sctab td.how{color:var(--muted);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sctab td.n{text-align:right;width:44px;flex:none}
+  .sctab td.r{text-align:right;width:46px;font-weight:800}
+  .sctab tr.no td.r{color:var(--good)}
+  .scnote{font-size:11px;color:var(--muted);margin-top:4px;line-height:1.4}
+  .scwrap{overflow-x:auto}
+  .scsub{font-size:9.5px;text-transform:uppercase;letter-spacing:.7px;color:var(--muted);font-weight:700;margin:7px 0 1px}
+  .foot{font-size:11px;color:var(--muted);text-align:center;margin-top:22px}
+  /* gold confetti — 11-0 only */
+  .confetti{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:44;display:none}
+  .confetti.on{display:block}
+  .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--navy);color:#fff;padding:10px 16px;border-radius:10px;font-size:13px;opacity:0;transition:.25s;pointer-events:none;z-index:50}
+  .toast.show{opacity:1}
+</style>
+</head>
+<body>
+
+<!-- ============ FRONT PAGE ============ -->
+<div class="start" id="start">
+  <div class="scard">
+    <h1>Sheffield Shield <span class="no">11&#8209;0</span></h1>
+    <div class="sub">Draft 11 real Shield cricketers from random state + era spins.<br>Win all ten, finish top two, then win the final. No draws, no losses. The perfect season.</div>
+    <div class="seclab">What you get told</div>
+    <div class="modes" id="modes">
+      <div class="modecard on" data-v="classic"><b>Classic</b><span>Names, positions and overall ratings on every card.</span></div>
+      <div class="modecard" data-v="expert"><b>Expert</b><span>Names and positions only. Fewer respins. You know your cricket.</span></div>
+    </div>
+    <div class="seclab">How your respins work</div>
+    <div class="modes" id="rerollModes">
+      <div class="modecard on" data-v="both"><b>&#8635; Two respins</b>
+        <span>Each one rerolls the state and the era together. Two for the whole draft, one in Expert.</span></div>
+      <div class="modecard" data-v="split"><b>One of each</b>
+        <span>Keep the half you like. One state respin and one era respin, for the whole draft.
+        <span class="rmini"><span class="ri" id="frontPin"></span> state <span class="ri" id="frontCal"></span> era</span></span></div>
+    </div>
+    <button class="spinbtn" id="btnStart" disabled>PREPARING&hellip;</button>
+    <div class="startfoot">Editorial ratings, not official stats. Real players, real states, real eras.</div>
+  </div>
+</div>
+
+<!-- ============ DRAFT ============ -->
+<div class="wrap" id="app">
+  <header class="top">
+    <div>
+      <h1>Sheffield Shield <span class="no">11&#8209;0</span></h1>
+      <div class="sub">Draft 11 real Shield cricketers. Win every game, no draws, no losses. The perfect season.</div>
+    </div>
+    <div style="display:flex;gap:8px">
+      <button class="btn ghost" id="btnMode">Mode: Classic</button>
+      <button class="btn ghost" id="btnRestart">Restart</button>
+    </div>
+  </header>
+
+  <div class="grid">
+    <div>
+      <div class="card pad">
+        <div class="roundinfo">Round <b id="roundNum">1</b> of 11 &middot; <span id="roundTarget">building your XI</span></div>
+        <div class="reels">
+          <div class="reel state" id="reelState">
+            <div class="k">State</div>
+            <div class="v" id="reelStateV">&mdash;</div><div class="n" id="reelStateN">spin to reveal</div>
+          </div>
+          <div class="reel era" id="reelEra">
+            <div class="k">Era</div>
+            <div class="v" id="reelEraV">&mdash;</div><div class="n" id="reelEraN">spin to reveal</div>
+          </div>
+        </div>
+        <button class="respinbtn" id="rsAll" title="Respin both reels — a whole-draft allowance, not a per-round one" disabled>&#8635; RESPIN</button>
+        <div class="rssplit" id="rsSplit" hidden>
+          <button class="respinbtn half" id="rsState" title="Reroll the state and keep the era — one for the whole draft" disabled></button>
+          <button class="respinbtn half" id="rsEra" title="Reroll the era and keep the state — one for the whole draft" disabled></button>
+        </div>
+        <div class="respins" id="respinsLeft">&#8635; respins are for the whole draft</div>
+        <button class="spinbtn" id="btnSpin">SPIN</button>
+
+        <div id="poolWrap" style="display:none">
+          <div class="pool-h"><div class="t" id="poolTitle">Pool</div><div class="sub" id="poolCount" style="margin:0"></div></div>
+          <div class="pool" id="pool"></div>
+        </div>
+      </div>
+      <div class="foot">Editorial ratings, not official stats. Real players, real states, real eras.</div>
+    </div>
+
+    <div class="xi" id="xiPanel">
+      <h2>Your XI</h2>
+      <div class="sc" id="xiSub">Pick a player, then a slot. Spine slots carry a gold edge.</div>
+      <div id="slots"></div>
+      <div class="flags" id="flags"></div>
+      <div class="bars" id="bars" style="display:none"></div>
+      <div class="btnrow">
+        <button class="btn primary" id="btnSeason" disabled>Start the season</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ SEASON ============ -->
+<div class="season" id="season"></div>
+
+<!-- ============ THE FINAL, PLAYED OUT (10-0 only) ============ -->
+<div class="offer" id="offer">
+  <div class="offercard">
+    <div class="rec">10&#8209;0&#8209;0</div>
+    <h2>Ten from ten. One to go.</h2>
+    <div class="undef" id="offerUndef"></div>
+    <p>The final is already played &mdash; every ball of it is decided. You can watch
+       it happen, or take the result and move on. Watching does not change it.</p>
+    <div class="btnrow">
+      <button class="btn primary" id="btnPlayOut" style="flex:none">Play the final out</button>
+      <button class="btn ghost" id="btnJustTell">Just tell me</button>
+    </div>
+  </div>
+</div>
+<div class="playout" id="playout"><div class="po" id="poBody"></div></div>
+<div class="pofoot" id="poFoot" hidden>
+  <button class="btn ghost" id="btnPoSkip">Skip to the end</button>
+  <button class="btn primary" id="btnPoDone" style="flex:none" hidden>See the season</button>
+</div>
+
+<!-- ============ SCORECARD (opened from any match tile) ============ -->
+<div class="scm" id="scm">
+  <div class="back" id="scBack"></div>
+  <div class="sccard" role="dialog" aria-modal="true" aria-labelledby="scTitle">
+    <button class="scclose" id="scClose" aria-label="Close the scorecard" title="Close">&times;</button>
+    <div class="schead" id="scHead"></div>
+    <div class="scbody" id="scBody"></div>
+  </div>
+</div>
+
+<canvas class="confetti" id="confetti" aria-hidden="true"></canvas>
+
+<div class="toast" id="toast"></div>
+
+<script id="core">
+"use strict";
+/* ============================================================
+   SHIELD CORE - pure logic, no DOM.
+   sim-test.js extracts this block verbatim and runs it under Node, so nothing
+   in here may touch document, window or the UI's game state.
+   ============================================================ */
+/* ============================================================
+   DATA  (real players, editorial 0-100 ratings, no fabricated stats)
+   roles: open, top, mid, ar, keeper, spin, pace   (first = primary)
+
+   Ratings are an editorial judgement of first-class / Shield quality in the
+   decade the player is listed under, not career reputation and not white-ball
+   form. A man can be rated differently across two decades if his red-ball form
+   differed, and a great whose career only overlapped a decade by a season or
+   two is rated on that short window rather than on his name. Bands: 92-99
+   all-time greats, 85-91 gun Test or Shield-dominant, 80-84 fringe Test or
+   heavy multi-season Shield, 75-79 long-serving Shield regulars, 70-74 reliable
+   squad players, 68-69 fringe and short-career. 68 is a hard floor.
+
+   Where a career is genuinely small-sample - a handful of seasons, or a player
+   still early in his - the rating is held deliberately at the 68-69 floor
+   rather than guessed into a finer gradient it cannot support.
+   ============================================================ */
+const STATES = [
+  {id:'nsw',name:'New South Wales',nick:'Blues'},
+  {id:'vic',name:'Victoria',nick:'Bushrangers'},
+  {id:'sa', name:'South Australia',nick:'Redbacks'},
+  {id:'qld',name:'Queensland',nick:'Bulls'},
+  {id:'wa', name:'Western Australia',nick:'Warriors'},
+  {id:'tas',name:'Tasmania',nick:'Tigers'},
+];
+const DECADES = ['1990s','2000s','2010s','2020s'];
+const GROUNDS = {nsw:'SCG', vic:'MCG', sa:'Adelaide Oval', qld:'The Gabba', wa:'WACA Ground', tas:'Bellerive Oval'};
+const ROLE_LABEL = {open:'Opener',top:'Top order',mid:'Middle order',ar:'All-rounder',keeper:'Wicketkeeper',spin:'Spinner',pace:'Pace bowler'};
+
+// [name, state, decade, roles, rating]
+const P = (name,st,dec,roles,rating)=>({name,st,dec,roles:roles.split(','),rating});
+const PLAYERS = [
+  // ---- NSW ----
+  P("Glenn McGrath","nsw","1990s","pace",97),
+  P("Steve Waugh","nsw","1990s","mid,top",94),
+  P("Michael Bevan","nsw","1990s","mid,top",94),
+  P("Mark Waugh","nsw","1990s","mid,top",91),
+  P("Mark Taylor","nsw","1990s","open",88),
+  P("Stuart MacGill","nsw","1990s","spin",84),
+  P("Michael Slater","nsw","1990s","open",86),
+  P("Brett Lee","nsw","1990s","pace",81),
+  P("Adam Gilchrist","nsw","1990s","keeper",73),  // JUDGEMENT: barely played red-ball cricket for NSW before moving west; the 96 is the WA entry and is a different man's career
+  P("Mike Whitney","nsw","1990s","pace",84),
+  P("Geoff Lawson","nsw","1990s","pace",74),
+  P("Greg Matthews","nsw","1990s","ar,spin",85),  // long NSW career as a frontline off-spinner who batted properly
+  P("Phil Emery","nsw","1990s","keeper",82),  // NSW first choice for the decade, kept to MacGill and Matthews
+  P("Steve Small","nsw","1990s","open",80),
+  P("Shane Lee","nsw","1990s","ar",78),
+  P("Wayne Holdsworth","nsw","1990s","pace",80),
+  P("Gavin Robertson","nsw","1990s","spin",78),
+  P("Trevor Bayliss","nsw","1990s","top,mid",81),
+  P("Corey Richards","nsw","1990s","top,mid",71),
+  P("Jason Arnberger","nsw","1990s","open,top",82),
+  P("Brad McNamara","nsw","1990s","ar",77),
+  P("Glenn McGrath","nsw","2000s","pace",95),
+  P("Brett Lee","nsw","2000s","pace",89),
+  P("Steve Waugh","nsw","2000s","mid",88),
+  P("Stuart MacGill","nsw","2000s","spin",88),
+  P("Simon Katich","nsw","2000s","top,open",87),
+  P("Michael Clarke","nsw","2000s","top,mid",87),
+  P("Stuart Clark","nsw","2000s","pace",88),
+  P("Michael Bevan","nsw","2000s","mid",86),
+  P("Mark Waugh","nsw","2000s","mid",85),
+  P("Brad Haddin","nsw","2000s","keeper",86),  // kept and batted at Test standard through his NSW peak
+  P("Phil Jaques","nsw","2000s","open",86),
+  P("Phillip Hughes","nsw","2000s","open",82),
+  P("Michael Slater","nsw","2000s","open",77),
+  P("Nathan Bracken","nsw","2000s","pace",81),
+  P("Doug Bollinger","nsw","2000s","pace",81),
+  P("David Warner","nsw","2000s","open",71),
+  P("Ed Cowan","nsw","2000s","open,top",76),
+  P("Usman Khawaja","nsw","2000s","top",73),
+  P("Nathan Hauritz","nsw","2000s","spin",77),
+  P("Steve O'Keefe","nsw","2000s","spin",75),
+  P("Matthew Nicholson","nsw","2000s","pace",76),
+  P("Dominic Thornely","nsw","2000s","mid,ar",76),
+  P("Daniel Smith","nsw","2000s","keeper,mid",71),
+  P("Moises Henriques","nsw","2000s","ar",73),
+  P("Steve Smith","nsw","2010s","top,mid",96),
+  P("Michael Clarke","nsw","2010s","mid",92),
+  P("David Warner","nsw","2010s","open",93),
+  P("Pat Cummins","nsw","2010s","pace",89),
+  P("Mitchell Starc","nsw","2010s","pace",89),
+  P("Josh Hazlewood","nsw","2010s","pace",87),
+  P("Nathan Lyon","nsw","2010s","spin",88),
+  P("Phillip Hughes","nsw","2010s","open,top",84),
+  P("Usman Khawaja","nsw","2010s","top",84),
+  P("Brad Haddin","nsw","2010s","keeper",83),
+  P("Shane Watson","nsw","2010s","ar,open",79),
+  P("Peter Nevill","nsw","2010s","keeper",82),  // immaculate keeping, Test selection, useful lower-order runs
+  P("Trent Copeland","nsw","2010s","pace",83),
+  P("Jackson Bird","nsw","2010s","pace",73),
+  P("Steve O'Keefe","nsw","2010s","spin",84),
+  P("Kurtis Patterson","nsw","2010s","top,mid",79),
+  P("Daniel Hughes","nsw","2010s","open,top",77),
+  P("Ed Cowan","nsw","2010s","open,top",81),
+  P("Doug Bollinger","nsw","2010s","pace",78),
+  P("Moises Henriques","nsw","2010s","ar",78),
+  P("Nic Maddinson","nsw","2010s","top,mid",73),
+  P("Sean Abbott","nsw","2010s","ar,pace",76),
+  P("Chris Tremain","nsw","2010s","pace",76),
+  P("Ryan Carters","nsw","2010s","open,keeper",73),
+  P("Pat Cummins","nsw","2020s","pace",93),
+  P("Josh Hazlewood","nsw","2020s","pace",89),
+  P("Mitchell Starc","nsw","2020s","pace",91),
+  P("Nathan Lyon","nsw","2020s","spin",88),
+  P("Sam Konstas","nsw","2020s","open,top",75),
+  P("Jackson Bird","nsw","2020s","pace",77),
+  P("Kurtis Patterson","nsw","2020s","top,mid",82),
+  P("Chris Tremain","nsw","2020s","pace",78),
+  P("Josh Philippe","nsw","2020s","keeper",77),
+  P("Daniel Hughes","nsw","2020s","open,top",78),
+  P("Sean Abbott","nsw","2020s","ar,pace",80),
+  P("Moises Henriques","nsw","2020s","ar",78),
+  P("Jason Sangha","nsw","2020s","top,mid",73),
+  P("Ben Dwarshuis","nsw","2020s","pace",74),
+  P("Matthew Gilkes","nsw","2020s","keeper,open",72),
+  P("Baxter Holt","nsw","2020s","keeper",70),
+  P("Blake Nikitaras","nsw","2020s","open",70),
+  P("Oliver Davies","nsw","2020s","mid",73),
+  P("Jack Edwards","nsw","2020s","ar,top",71),
+  P("Tanveer Sangha","nsw","2020s","spin",72),
+  P("Hayden Kerr","nsw","2020s","ar,pace",74),
+  // ---- VIC ----
+  P("Shane Warne","vic","1990s","spin",97),
+  P("Darren Lehmann","vic","1990s","mid",83),
+  P("Dean Jones","vic","1990s","top,mid",89),
+  P("Jamie Siddons","vic","1990s","top,mid",82),
+  P("Matthew Elliott","vic","1990s","open",86),
+  P("Paul Reiffel","vic","1990s","pace",86),
+  P("Damien Fleming","vic","1990s","pace",83),
+  P("Brad Hodge","vic","1990s","top,mid",82),
+  P("Merv Hughes","vic","1990s","pace",84),
+  P("Darren Berry","vic","1990s","keeper",84),  // the finest gloveman in Shield history; bat honest rather than good
+  P("Ian Harvey","vic","1990s","ar",84),  // genuine Shield all-rounder, medium pace and lower-middle-order runs
+  P("Paul Nobes","vic","1990s","top,mid",76),
+  P("Michael Klinger","vic","1990s","top,mid",72),
+  P("Simon O'Donnell","vic","1990s","ar",74),
+  P("Tony Dodemaide","vic","1990s","ar,pace",84),  // seam-bowling all-rounder with a real first-class batting record
+  P("Michael Dimattina","vic","1990s","keeper",71),
+  P("Ian Wrigglesworth","vic","1990s","pace,ar",72),
+  P("Peter McIntyre","vic","1990s","spin",72),
+  P("Warren Ayres","vic","1990s","open,top",76),
+  P("Craig White","vic","1990s","pace,top,mid",71),
+  P("Shawn Craig","vic","1990s","top,mid",72),
+  P("Mick Lewis","vic","1990s","pace",72),
+  P("Shane Warne","vic","2000s","spin",95),
+  P("Brad Hodge","vic","2000s","top,mid",88),
+  P("Chris Rogers","vic","2000s","open",87),
+  P("David Hussey","vic","2000s","top,mid",87),
+  P("Matthew Elliott","vic","2000s","open,top",83),
+  P("Peter Siddle","vic","2000s","pace",81),
+  P("Darren Berry","vic","2000s","keeper",83),  // same man, later and past his best with the gloves
+  P("Aaron Finch","vic","2000s","top,mid",71),
+  P("Ian Harvey","vic","2000s","ar,pace,top,mid",77),
+  P("Cameron White","vic","2000s","ar,spin",83),  // leg-spin and middle-order runs; captained Victoria in the period
+  P("Andrew McDonald","vic","2000s","ar",85),  // Shield workhorse, seam and middle-order runs across a long Victorian run
+  P("Matthew Wade","vic","2000s","keeper",75),
+  P("Michael Klinger","vic","2000s","open,top",79),
+  P("Dirk Nannes","vic","2000s","pace",73),
+  P("Clint McKay","vic","2000s","pace",78),
+  P("Bryce McGain","vic","2000s","spin",78),
+  P("Mick Lewis","vic","2000s","pace",79),
+  P("Shane Harwood","vic","2000s","pace",74),
+  P("Rob Quiney","vic","2000s","open,top",73),
+  P("Damien Wright","vic","2000s","pace,ar",73),
+  P("Matthew Inness","vic","2000s","pace",78),
+  P("John Hastings","vic","2000s","pace,ar",76),
+  P("Jonathan Moss","vic","2000s","ar",76),
+  P("Adam Crosthwaite","vic","2000s","keeper",71),
+  P("Chris Rogers","vic","2010s","open",90),
+  P("James Pattinson","vic","2010s","pace",86),
+  P("Peter Siddle","vic","2010s","pace",83),
+  P("David Hussey","vic","2010s","mid",83),
+  P("Matthew Wade","vic","2010s","keeper,mid",79),
+  P("Scott Boland","vic","2010s","pace",82),
+  P("Peter Handscomb","vic","2010s","top,mid,keeper",83),
+  P("Glenn Maxwell","vic","2010s","mid,ar",76),
+  P("Will Pucovski","vic","2010s","open,top",76),
+  P("Marcus Harris","vic","2010s","open",83),
+  P("John Hastings","vic","2010s","pace,ar",79),
+  P("Chris Tremain","vic","2010s","pace",82),
+  P("Cameron White","vic","2010s","mid",80),
+  P("Aaron Finch","vic","2010s","open,top",76),
+  P("Fawad Ahmed","vic","2010s","spin",77),
+  P("Jon Holland","vic","2010s","spin",80),
+  P("Nic Maddinson","vic","2010s","top,mid",73),
+  P("Rob Quiney","vic","2010s","open,top",78),
+  P("Clint McKay","vic","2010s","pace",76),
+  P("Marcus Stoinis","vic","2010s","ar",71),
+  P("Sam Harper","vic","2010s","keeper",73),
+  P("Travis Dean","vic","2010s","open",76),
+  P("Matt Short","vic","2010s","top,spin",71),
+  P("Scott Boland","vic","2020s","pace",87),
+  P("James Pattinson","vic","2020s","pace",81),
+  P("Marcus Harris","vic","2020s","open",83),
+  P("Peter Handscomb","vic","2020s","top,mid,keeper",82),
+  P("Glenn Maxwell","vic","2020s","mid,ar",76),
+  P("Peter Siddle","vic","2020s","pace",78),
+  P("Fergus O'Neill","vic","2020s","pace",83),
+  P("Todd Murphy","vic","2020s","spin",79),
+  P("Will Pucovski","vic","2020s","open",77),
+  P("Sam Harper","vic","2020s","keeper",77),
+  P("Jon Holland","vic","2020s","spin",77),
+  P("Nic Maddinson","vic","2020s","mid",77),
+  P("Will Sutherland","vic","2020s","ar,pace",78),
+  P("Matt Short","vic","2020s","top",75),
+  P("Mitch Perry","vic","2020s","pace",75),
+  P("Campbell Kellaway","vic","2020s","open,top",72),
+  P("Travis Dean","vic","2020s","open",76),
+  P("Seb Gotch","vic","2020s","keeper",72),
+  P("Jake Fraser-McGurk","vic","2020s","top",71),
+  P("Harry Dixon","vic","2020s","open,top",70),
+  // ---- SA ----
+  P("Darren Lehmann","sa","1990s","top,mid",95),
+  P("Jason Gillespie","sa","1990s","pace",84),
+  P("Jamie Siddons","sa","1990s","top,mid",87),
+  P("Greg Blewett","sa","1990s","open,top",84),
+  P("David Hookes","sa","1990s","top,mid",77),
+  P("Tim May","sa","1990s","spin",83),
+  P("Glenn Bishop","sa","1990s","top,mid",75),
+  P("Graham Manou","sa","1990s","keeper",74),
+  P("Tim Nielsen","sa","1990s","keeper",76),
+  P("Paul Nobes","sa","1990s","open,top",76),
+  P("Daniel Harris","sa","1990s","top,mid",74),
+  P("James Brayshaw","sa","1990s","top,mid",78),
+  P("Peter Sleep","sa","1990s","spin,ar",75),
+  P("Paul Wilson","sa","1990s","pace",75),
+  P("Peter McIntyre","sa","1990s","spin",78),
+  P("Shane George","sa","1990s","pace",75),
+  P("Mark Harrity","sa","1990s","pace",75),
+  P("Evan Arnold","sa","1990s","top,mid",72),
+  P("Joe Scuderi","sa","1990s","ar",77),
+  P("Daniel Marsh","sa","1990s","top,mid",71),
+  P("Colin Miller","sa","1990s","spin",75),
+  P("Darren Lehmann","sa","2000s","top,mid",89),
+  P("Jason Gillespie","sa","2000s","pace",87),
+  P("Ryan Harris","sa","2000s","pace",78),
+  P("Greg Blewett","sa","2000s","open,top",83),
+  P("Shaun Tait","sa","2000s","pace",79),
+  P("Graham Manou","sa","2000s","keeper",78),
+  P("Michael Klinger","sa","2000s","top,open",77),
+  P("Callum Ferguson","sa","2000s","top,mid",79),
+  P("Mark Cosgrove","sa","2000s","open,top",81),
+  P("Matthew Elliott","sa","2000s","top,mid",81),
+  P("Tim Ludeman","sa","2000s","keeper",72),
+  P("Paul Rofe","sa","2000s","pace",76),
+  P("Dan Cullen","sa","2000s","spin",74),
+  P("Daniel Harris","sa","2000s","open,top",79),
+  P("Peter George","sa","2000s","pace",71),
+  P("Mark Cleary","sa","2000s","pace,ar",73),
+  P("Jimmy Smith","sa","2000s","top,mid",71),
+  P("Ben Johnson","sa","2000s","mid,open",71),
+  P("Cameron Borgas","sa","2000s","mid",73),
+  P("Mark Harrity","sa","2000s","pace",74),
+  P("Aaron O'Brien","sa","2000s","spin,ar",71),
+  P("Tom Cooper","sa","2000s","mid",73),
+  P("Phillip Hughes","sa","2010s","open,top",84),
+  P("Travis Head","sa","2010s","top,mid",83),
+  P("Alex Carey","sa","2010s","keeper",81),
+  P("Chadd Sayers","sa","2010s","pace",85),
+  P("Michael Klinger","sa","2010s","open,top",81),
+  P("Callum Ferguson","sa","2010s","top,mid",82),
+  P("Mark Cosgrove","sa","2010s","open,top",78),
+  P("Joe Mennie","sa","2010s","pace",78),
+  P("Daniel Worrall","sa","2010s","pace",79),
+  P("Nathan Lyon","sa","2010s","spin",72),
+  P("Kane Richardson","sa","2010s","pace",76),
+  P("Johan Botha","sa","2010s","spin,ar",78),
+  P("Tim Ludeman","sa","2010s","keeper",74),
+  P("Jake Weatherald","sa","2010s","open",76),
+  P("Adam Zampa","sa","2010s","spin",73),
+  P("Jake Lehmann","sa","2010s","mid",73),
+  P("Henry Hunt","sa","2010s","open",70),
+  P("Tom Cooper","sa","2010s","mid",77),
+  P("Harry Nielsen","sa","2010s","keeper",71),
+  P("Wes Agar","sa","2010s","pace",72),
+  P("Nick Winter","sa","2010s","pace",72),
+  P("Travis Head","sa","2020s","top,mid",88),
+  P("Alex Carey","sa","2020s","keeper",84),  // first-choice Test keeper batting in the top six for South Australia
+  P("Brendan Doggett","sa","2020s","pace",80),
+  P("Nathan McSweeney","sa","2020s","top,mid",78),
+  P("Nathan McAndrew","sa","2020s","pace,ar",76),
+  P("Henry Hunt","sa","2020s","open",79),
+  P("Jake Weatherald","sa","2020s","open",77),
+  P("Spencer Johnson","sa","2020s","pace",72),
+  P("Jason Sangha","sa","2020s","top,mid",74),
+  P("Jake Lehmann","sa","2020s","mid",76),
+  P("Wes Agar","sa","2020s","pace",76),
+  P("Jordan Buckingham","sa","2020s","pace,ar",72),
+  P("Henry Thornton","sa","2020s","pace",75),
+  P("Ben Manenti","sa","2020s","spin,ar",71),
+  P("Daniel Drew","sa","2020s","open,mid",72),
+  P("Lloyd Pope","sa","2020s","spin",72),
+  P("Harry Nielsen","sa","2020s","keeper",76),
+  P("Liam Scott","sa","2020s","mid,ar",70),
+  // ---- QLD ----
+  P("Matthew Hayden","qld","1990s","open",92),
+  P("Allan Border","qld","1990s","mid",88),
+  P("Craig McDermott","qld","1990s","pace",87),
+  P("Stuart Law","qld","1990s","top,mid",90),
+  P("Ian Healy","qld","1990s","keeper",88),  // the best pure gloveman of the era with Test-standard runs to go with it
+  P("Michael Kasprowicz","qld","1990s","pace",86),
+  P("Martin Love","qld","1990s","top,mid",84),
+  P("Andy Bichel","qld","1990s","pace,ar",83),
+  P("Andrew Symonds","qld","1990s","mid,ar",80),
+  P("Jimmy Maher","qld","1990s","open,top",82),
+  P("Adam Dale","qld","1990s","pace",82),
+  P("Carl Rackemann","qld","1990s","pace",81),
+  P("Wade Seccombe","qld","1990s","keeper",82),  // career understudy to Healy at Test level but a Shield first-choice for years
+  P("Peter Anderson","qld","1990s","keeper",75),
+  P("Peter Cantrell","qld","1990s","top,mid",77),
+  P("Trevor Hohns","qld","1990s","ar,spin,top,mid",71),
+  P("Paul Jackson","qld","1990s","spin",80),
+  P("Joe Dawes","qld","1990s","pace",78),
+  P("Scott Muller","qld","1990s","pace",72),
+  P("Trevor Barsby","qld","1990s","open",77),
+  P("Greg Rowell","qld","1990s","pace",72),
+  P("Ashley Noffke","qld","1990s","pace,ar",70),
+  P("Matthew Hayden","qld","2000s","open",94),
+  P("Ian Healy","qld","2000s","keeper",81),
+  P("Stuart Law","qld","2000s","top,mid",87),
+  P("Andrew Symonds","qld","2000s","mid,ar",83),
+  P("Michael Kasprowicz","qld","2000s","pace",86),
+  P("Martin Love","qld","2000s","top,mid",85),
+  P("Andy Bichel","qld","2000s","pace,ar",84),
+  P("Ryan Harris","qld","2000s","pace",83),
+  P("Mitchell Johnson","qld","2000s","pace",81),
+  P("Jimmy Maher","qld","2000s","open,top",83),
+  P("Shane Watson","qld","2000s","ar",85),  // red-ball all-rounder years before the injuries moved him up the order
+  P("Chris Hartley","qld","2000s","keeper",80),
+  P("Wade Seccombe","qld","2000s","keeper",80),
+  P("Steve Magoffin","qld","2000s","pace",78),
+  P("Ashley Noffke","qld","2000s","pace,ar",82),
+  P("Adam Dale","qld","2000s","pace",77),
+  P("Brendan Nash","qld","2000s","top,mid",76),
+  P("James Hopes","qld","2000s","ar",78),
+  P("Nathan Hauritz","qld","2000s","spin",77),
+  P("Joe Dawes","qld","2000s","pace",79),
+  P("Scott Muller","qld","2000s","pace",71),
+  P("Ben Cutting","qld","2000s","pace,ar",71),
+  P("Clinton Perren","qld","2000s","top,mid",79),
+  P("Alister McDermott","qld","2000s","pace",70),
+  P("Ryan Harris","qld","2010s","pace",86),
+  P("Usman Khawaja","qld","2010s","top,open",86),
+  P("Marnus Labuschagne","qld","2010s","top,mid",83),
+  P("Chris Hartley","qld","2010s","keeper",83),  // Queensland record-holder for dismissals, a decade as first choice
+  P("Joe Burns","qld","2010s","open,top",82),
+  P("Michael Neser","qld","2010s","pace,ar",83),
+  P("Matt Renshaw","qld","2010s","open",81),
+  P("Mark Steketee","qld","2010s","pace",80),
+  P("Mitchell Swepson","qld","2010s","spin",78),
+  P("Ben Cutting","qld","2010s","pace,ar",76),
+  P("James Hopes","qld","2010s","ar",78),
+  P("Jimmy Peirson","qld","2010s","keeper",77),
+  P("Chris Lynn","qld","2010s","mid",76),
+  P("Brendan Doggett","qld","2010s","pace",73),
+  P("Cameron Gannon","qld","2010s","pace",71),
+  P("Luke Feldman","qld","2010s","pace",77),
+  P("Billy Stanlake","qld","2010s","pace",71),
+  P("Peter Forrest","qld","2010s","top,mid",77),
+  P("Cameron Boyce","qld","2010s","spin",74),
+  P("Alister McDermott","qld","2010s","pace",70),
+  P("Marnus Labuschagne","qld","2020s","top,mid",88),
+  P("Usman Khawaja","qld","2020s","open,top",89),
+  P("Michael Neser","qld","2020s","pace,ar",84),
+  P("Mark Steketee","qld","2020s","pace",81),
+  P("Matt Renshaw","qld","2020s","open,top",82),
+  P("Jimmy Peirson","qld","2020s","keeper",80),
+  P("Mitchell Swepson","qld","2020s","spin",79),
+  P("Matthew Kuhnemann","qld","2020s","spin",77),
+  P("Xavier Bartlett","qld","2020s","pace",77),
+  P("Joe Burns","qld","2020s","open",79),
+  P("Gurinder Sandhu","qld","2020s","pace",72),
+  P("Jack Wildermuth","qld","2020s","ar,pace",72),
+  P("Jack Clayton","qld","2020s","mid",70),
+  P("Bryce Street","qld","2020s","open",75),
+  P("Callum Vidler","qld","2020s","pace",70),
+  P("Max Bryant","qld","2020s","open",70),
+  P("Angus Lovell","qld","2020s","mid",70),
+  // ---- WA ----
+  P("Justin Langer","wa","1990s","open,top",88),
+  P("Damien Martyn","wa","1990s","top,mid",87),
+  P("Adam Gilchrist","wa","1990s","keeper",87),
+  P("Bruce Reid","wa","1990s","pace",77),
+  P("Michael Hussey","wa","1990s","open,top",83),
+  P("Tom Moody","wa","1990s","mid,ar",85),
+  P("Graeme Wood","wa","1990s","top,mid",77),
+  P("Jo Angel","wa","1990s","pace",84),
+  P("Terry Alderman","wa","1990s","pace",77),
+  P("Brendon Julian","wa","1990s","pace,ar",79),
+  P("Chris Rogers","wa","1990s","top,mid",74),
+  P("Murray Goodwin","wa","1990s","top,mid",81),
+  P("Simon Katich","wa","1990s","top,mid",80),
+  P("Brad Hogg","wa","1990s","ar,spin,top,mid",76),
+  P("Ryan Campbell","wa","1990s","keeper,open",78),
+  P("Tim Zoehrer","wa","1990s","keeper",78),
+  P("James Brayshaw","wa","1990s","top,mid",75),
+  P("Marcus North","wa","1990s","top,mid",75),
+  P("Stuart MacGill","wa","1990s","spin",71),  // JUDGEMENT: a handful of games for WA before the move to NSW made him
+  P("Matthew Nicholson","wa","1990s","pace",75),
+  P("Brad Williams","wa","1990s","pace",74),
+  P("Kade Harvey","wa","1990s","ar,pace,top,mid",77),
+  P("Michael Dighton","wa","1990s","top,mid",72),
+  P("Adam Gilchrist","wa","2000s","keeper",96),
+  P("Michael Hussey","wa","2000s","open,top,mid",92),
+  P("Justin Langer","wa","2000s","open",91),
+  P("Damien Martyn","wa","2000s","top,mid",87),
+  P("Chris Rogers","wa","2000s","open",87),
+  P("Simon Katich","wa","2000s","top,mid",85),
+  P("Mitchell Johnson","wa","2000s","pace",81),
+  P("Adam Voges","wa","2000s","mid",82),
+  P("Marcus North","wa","2000s","top,mid,spin",83),
+  P("Brad Hogg","wa","2000s","spin",81),
+  P("Shaun Marsh","wa","2000s","top,open",81),
+  P("Michael Hogan","wa","2000s","pace",74),
+  P("Jo Angel","wa","2000s","pace",81),
+  P("Murray Goodwin","wa","2000s","top,mid",76),
+  P("Steve Magoffin","wa","2000s","pace",81),
+  P("Brad Williams","wa","2000s","pace",76),
+  P("Ryan Campbell","wa","2000s","keeper,open",78),
+  P("Luke Ronchi","wa","2000s","keeper",73),
+  P("Mitchell Marsh","wa","2000s","ar,pace,top,mid",71),
+  P("Brett Dorey","wa","2000s","pace",73),
+  P("Kade Harvey","wa","2000s","pace,ar",73),
+  P("Beau Casson","wa","2000s","spin",73),
+  P("Aaron Heal","wa","2000s","spin",73),
+  P("Liam Davis","wa","2000s","open",73),
+  P("Mitchell Johnson","wa","2010s","pace",87),
+  P("Adam Voges","wa","2010s","mid",88),
+  P("Shaun Marsh","wa","2010s","top,open",83),
+  P("Michael Klinger","wa","2010s","open,top",81),
+  P("Mitchell Marsh","wa","2010s","ar",81),  // red-ball returns never matched the billing in this decade
+  P("Michael Hogan","wa","2010s","pace",81),
+  P("Cameron Bancroft","wa","2010s","open,keeper",82),
+  P("Jhye Richardson","wa","2010s","pace",79),
+  P("Josh Inglis","wa","2010s","keeper",78),
+  P("Jason Behrendorff","wa","2010s","pace",76),
+  P("Ashton Agar","wa","2010s","spin,ar",77),
+  P("Nathan Coulter-Nile","wa","2010s","pace",77),
+  P("Sam Whiteman","wa","2010s","keeper,open",79),
+  P("Cameron Green","wa","2010s","ar",82),
+  P("Marcus Harris","wa","2010s","open",76),
+  P("Matthew Kelly","wa","2010s","pace",78),
+  P("Hilton Cartwright","wa","2010s","mid,ar",76),
+  P("Marcus Stoinis","wa","2010s","ar",72),
+  P("Michael Beer","wa","2010s","spin",75),
+  P("Josh Philippe","wa","2010s","keeper",72),
+  P("Joel Paris","wa","2010s","pace",74),
+  P("Ashton Turner","wa","2010s","mid",73),
+  P("Liam Davis","wa","2010s","open",73),
+  P("Cameron Green","wa","2020s","ar,top",89),  // Shield-dominant when fit: first-class average near 50 and a genuine third seamer, not a part-timer
+  P("Josh Inglis","wa","2020s","keeper",82),  // first-choice WA gloves with the best batting of the current keepers
+  P("Cameron Bancroft","wa","2020s","open,keeper",83),
+  P("Jhye Richardson","wa","2020s","pace",78),
+  P("Lance Morris","wa","2020s","pace",78),
+  P("Corey Rocchiccioli","wa","2020s","spin",82),
+  P("Sam Whiteman","wa","2020s","open,keeper",82),
+  P("Hilton Cartwright","wa","2020s","mid",79),
+  P("Aaron Hardie","wa","2020s","ar",76),
+  P("Ashton Agar","wa","2020s","spin,ar",75),
+  P("Matthew Kelly","wa","2020s","pace",78),
+  P("Joel Paris","wa","2020s","pace",75),
+  P("Ashton Turner","wa","2020s","mid",76),
+  P("Teague Wyllie","wa","2020s","open,top",72),
+  P("Cameron Gannon","wa","2020s","pace",71),
+  P("Bryce Jackson","wa","2020s","pace",70),
+  P("Joel Curtis","wa","2020s","keeper",70),
+  P("Jayden Goodwin","wa","2020s","open",70),
+  P("D'Arcy Short","wa","2020s","open",72),
+  // ---- TAS ----
+  P("David Boon","tas","1990s","open,top",88),
+  P("Ricky Ponting","tas","1990s","top,mid",89),
+  P("Michael Di Venuto","tas","1990s","open,top",85),
+  P("Jamie Cox","tas","1990s","open",85),
+  P("Dene Hills","tas","1990s","open",83),
+  P("Colin Miller","tas","1990s","pace,spin",81),
+  P("Greg Shipperd","tas","1990s","top,mid",80),
+  P("Shaun Young","tas","1990s","ar",82),
+  P("Dirk Wellham","tas","1990s","top,mid",75),
+  P("Mark Atkinson","tas","1990s","keeper",78),
+  P("Danny Buckingham","tas","1990s","mid",73),
+  P("Richard Soule","tas","1990s","keeper",71),
+  P("Damien Wright","tas","1990s","pace,ar",78),
+  P("Greg Campbell","tas","1990s","pace",71),
+  P("Daniel Marsh","tas","1990s","ar,spin",73),
+  P("Mark Ridgway","tas","1990s","pace",77),
+  P("Peter McPhee","tas","1990s","pace",72),
+  P("Chris Matthews","tas","1990s","pace",71),
+  P("Rod Tucker","tas","1990s","ar",73),
+  P("Gavin Robertson","tas","1990s","spin",70),
+  P("Richard Allanby","tas","1990s","top,mid",70),
+  P("Ricky Ponting","tas","2000s","top,mid",96),
+  P("Michael Bevan","tas","2000s","mid",84),
+  P("Michael Di Venuto","tas","2000s","open,top",86),
+  P("Ben Hilfenhaus","tas","2000s","pace",84),
+  P("Jamie Cox","tas","2000s","open",82),
+  P("Dene Hills","tas","2000s","top,mid",79),
+  P("Tim Paine","tas","2000s","keeper",78),
+  P("Mark Atkinson","tas","2000s","keeper",74),
+  P("Shane Watson","tas","2000s","ar",78),
+  P("George Bailey","tas","2000s","mid",77),
+  P("Damien Wright","tas","2000s","pace,ar",82),
+  P("Daniel Marsh","tas","2000s","ar,spin",80),
+  P("Ed Cowan","tas","2000s","open",71),
+  P("Colin Miller","tas","2000s","spin",83),
+  P("Shaun Young","tas","2000s","ar,pace,top,mid",73),
+  P("Xavier Doherty","tas","2000s","spin",77),
+  P("Adam Griffith","tas","2000s","pace",78),
+  P("Brett Geeves","tas","2000s","pace",73),
+  P("Alex Doolan","tas","2000s","top,mid",71),
+  P("Sean Clingeleffer","tas","2000s","keeper",77),
+  P("Travis Birt","tas","2000s","top,mid",73),
+  P("Michael Dighton","tas","2000s","open,top",76),
+  P("Ricky Ponting","tas","2010s","top",84),  // JUDGEMENT: a short late-career return, not the 2000s peak
+  P("Ben Hilfenhaus","tas","2010s","pace",82),
+  P("Tim Paine","tas","2010s","keeper",82),  // first-choice state keeper and a Test incumbent inside the decade
+  P("Jackson Bird","tas","2010s","pace",84),
+  P("Matthew Wade","tas","2010s","keeper,mid",82),  // kept and batted for Tasmania at Test standard mid-decade
+  P("Ed Cowan","tas","2010s","open",81),
+  P("George Bailey","tas","2010s","mid",82),
+  P("James Faulkner","tas","2010s","ar,pace",78),
+  P("Mark Cosgrove","tas","2010s","open,top",82),
+  P("Alex Doolan","tas","2010s","open,top",77),
+  P("Beau Webster","tas","2010s","ar,top",76),
+  P("Xavier Doherty","tas","2010s","spin",82),
+  P("Jordan Silk","tas","2010s","top,mid",76),
+  P("Riley Meredith","tas","2010s","pace",72),
+  P("Jonathan Wells","tas","2010s","mid",77),
+  P("Cameron Boyce","tas","2010s","spin",71),
+  P("Sam Rainbird","tas","2010s","pace",74),
+  P("Andrew Fekete","tas","2010s","pace",71),
+  P("Jake Doran","tas","2010s","keeper,mid",71),
+  P("Ben Dunk","tas","2010s","open,keeper",73),
+  P("Beau Webster","tas","2020s","ar,top",88),  // Sheffield Shield Player of the Year 2023-24, runs and wickets in the same season
+  P("Matthew Wade","tas","2020s","keeper,mid",79),
+  P("Tim Paine","tas","2020s","keeper",77),
+  P("Jackson Bird","tas","2020s","pace",81),
+  P("Peter Siddle","tas","2020s","pace",82),
+  P("Matthew Kuhnemann","tas","2020s","spin",77),
+  P("Caleb Jewell","tas","2020s","open",78),
+  P("Nathan Ellis","tas","2020s","pace",76),
+  P("Jake Weatherald","tas","2020s","open",77),
+  P("Ben McDermott","tas","2020s","keeper,top",75),
+  P("Mitch Owen","tas","2020s","mid,ar",72),
+  P("Jordan Silk","tas","2020s","mid",77),
+  P("Riley Meredith","tas","2020s","pace",72),
+  P("Tim Ward","tas","2020s","open",76),
+  P("Gabe Bell","tas","2020s","pace",72),
+  P("Billy Stanlake","tas","2020s","pace",71),
+  P("Jake Doran","tas","2020s","mid,keeper",76),
+  P("Lawrence Neil-Smith","tas","2020s","pace,ar",72),
+  P("Jarrod Freeman","tas","2020s","spin",72),
+];
+
+/* ---- the baggy green premium ----
+   The ratings above are a judgement of first-class quality, and they were built
+   without any reference to whether a man ever played for Australia. That left
+   the pool reading a little flat at the top: selection is itself evidence, and a
+   Shield player who went on to a Test or an ODI career had something the
+   career state player did not.
+
+   So it is applied here rather than buried in five hundred literals, where it
+   can be read and argued with in one place. Two sizes only:
+
+     2  a real Australian career - a run of Tests, or a full one-day one
+     1  a cap, or a handful. He got there; it never became a career.
+
+   Applied by NAME, so every decade entry for a player moves together, and damped
+   at the top so the 90s do not compress: a man already at 92 has almost nowhere
+   left to go on a scale that stops at 99, and the greats are near the ceiling
+   for reasons the bump would only restate. Nobody who never played for Australia
+   is touched. Deliberately absent: overseas internationals who played Shield
+   cricket (Goodwin, Botha, Cooper, Nash, White) - their caps were not Australian. */
+const AUS_CAP_2 = ["Aaron Finch","Adam Dale","Adam Gilchrist","Adam Voges","Adam Zampa","Alex Carey",
+  "Allan Border","Andrew McDonald","Andrew Symonds","Andy Bichel","Ashton Agar","Ben Hilfenhaus",
+  "Brad Haddin","Brad Hodge","Brad Hogg","Brendon Julian","Brett Lee","Bruce Reid","Callum Ferguson",
+  "Cameron Bancroft","Cameron Green","Cameron White","Carl Rackemann","Chris Rogers","Clint McKay",
+  "Colin Miller","Craig McDermott","Damien Fleming","Damien Martyn","Darren Lehmann","David Boon",
+  "David Hookes","David Hussey","David Warner","Dean Jones","Doug Bollinger","Ed Cowan",
+  "Gavin Robertson","Geoff Lawson","George Bailey","Glenn Maxwell","Glenn McGrath","Graeme Wood",
+  "Greg Blewett","Greg Matthews","Ian Harvey","Ian Healy","Jackson Bird","James Faulkner","James Hopes",
+  "James Pattinson","Jason Gillespie","Jimmy Maher","Joe Burns","Josh Hazlewood","Josh Inglis",
+  "Justin Langer","Marcus Harris","Marcus North","Marcus Stoinis","Mark Taylor","Mark Waugh",
+  "Marnus Labuschagne","Martin Love","Matt Renshaw","Matthew Elliott","Matthew Hayden",
+  "Matthew Kuhnemann","Matthew Wade","Merv Hughes","Michael Bevan","Michael Clarke","Michael Hussey",
+  "Michael Kasprowicz","Michael Slater","Mike Whitney","Mitchell Johnson","Mitchell Marsh",
+  "Mitchell Starc","Nathan Bracken","Nathan Ellis","Nathan Hauritz","Nathan Lyon","Pat Cummins",
+  "Paul Reiffel","Peter Handscomb","Peter Nevill","Peter Siddle","Peter Sleep","Phil Jaques",
+  "Phillip Hughes","Ricky Ponting","Ryan Harris","Scott Boland","Shane Lee","Shane Warne",
+  "Shane Watson","Shaun Marsh","Shaun Tait","Simon Katich","Simon O'Donnell","Steve O'Keefe",
+  "Steve Smith","Steve Waugh","Stuart Clark","Stuart Law","Stuart MacGill","Terry Alderman","Tim May",
+  "Tim Paine","Tim Zoehrer","Todd Murphy","Tom Moody","Tony Dodemaide","Travis Head","Usman Khawaja",
+  "Xavier Doherty"];
+const AUS_CAP_1 = ["Aaron Hardie","Alex Doolan","Ashley Noffke","Ashton Turner","Beau Casson",
+  "Beau Webster","Ben Cutting","Ben Dunk","Ben Dwarshuis","Ben McDermott","Billy Stanlake",
+  "Brad Williams","Brendan Doggett","Bryce McGain","Cameron Boyce","Chadd Sayers","Chris Lynn",
+  "Chris Matthews","D'Arcy Short","Dan Cullen","Dirk Nannes","Dirk Wellham","Dominic Thornely",
+  "Fawad Ahmed","Graham Manou","Greg Campbell","Gurinder Sandhu","Hilton Cartwright",
+  "Jake Fraser-McGurk","Jake Weatherald","Jamie Siddons","Jason Behrendorff","Jhye Richardson",
+  "Jo Angel","Joe Mennie","Joel Paris","John Hastings","Jon Holland","Josh Philippe","Kane Richardson",
+  "Kurtis Patterson","Luke Ronchi","Mark Cosgrove","Matt Short","Matthew Nicholson","Michael Beer",
+  "Michael Di Venuto","Michael Klinger","Michael Neser","Mick Lewis","Mitch Owen","Mitchell Swepson",
+  "Moises Henriques","Nathan Coulter-Nile","Nathan McAndrew","Nathan McSweeney","Nic Maddinson",
+  "Paul Wilson","Peter Forrest","Peter George","Peter McIntyre","Phil Emery","Riley Meredith",
+  "Rob Quiney","Ryan Campbell","Sam Konstas","Scott Muller","Sean Abbott","Shaun Young",
+  "Spencer Johnson","Tanveer Sangha","Trent Copeland","Trevor Hohns","Xavier Bartlett"];
+const AUS_CAP = new Map();
+for(const n of AUS_CAP_2) AUS_CAP.set(n,2);
+for(const n of AUS_CAP_1) AUS_CAP.set(n,1);
+for(const p of PLAYERS){
+  const b = AUS_CAP.get(p.name);
+  if(!b) continue;
+  const room = p.rating>=92 ? 1 : p.rating>=88 ? 2 : b;   // the ceiling bites first
+  p.rating = Math.min(99, p.rating + Math.min(b, room));
+}
+
+// fast lookup: "st|dec" -> players
+const POOL_INDEX = new Map();
+for(const p of PLAYERS){
+  const k=p.st+'|'+p.dec;
+  if(!POOL_INDEX.has(k)) POOL_INDEX.set(k,[]);
+  POOL_INDEX.get(k).push(p);
+}
+
+/* ============================================================
+   SLOTS + eligibility + scoring
+   ============================================================ */
+const SLOTS = [
+  {n:1, name:'Opener',            roles:['open'],            spine:false, group:'bat',  w:1.0},
+  {n:2, name:'Opener',            roles:['open'],            spine:false, group:'bat',  w:1.0},
+  {n:3, name:'No.3',              roles:['top','open','mid'],spine:true,  group:'bat',  w:1.3},
+  {n:4, name:'No.4',              roles:['mid','top'],       spine:false, group:'bat',  w:1.3},
+  {n:5, name:'No.5',              roles:['mid','top'],       spine:false, group:'bat',  w:1.1},
+  {n:6, name:'All-rounder',       roles:['ar'],              spine:false, group:'bat',  w:0.9},
+  {n:7, name:'Wicketkeeper',      roles:['keeper'],          spine:true,  group:'bat',  w:1.0},
+  {n:8, name:'Frontline spinner', roles:['spin'],            spine:true,  group:'bowl', w:1.0},
+  {n:9, name:'Strike bowler',     roles:['pace'],            spine:true,  group:'bowl', w:1.0},
+  {n:10,name:'Bowler',            roles:['pace','spin'],     spine:false, group:'bowl', w:1.0},
+  {n:11,name:'Bowler',            roles:['pace','spin'],     spine:false, group:'bowl', w:1.0},
+];
+const PRIORITY = [2,6,7,8,9,10,3,4,0,1,5]; // slot indices, spine + attack first
+
+function eligible(player, slotIdx){
+  const s = SLOTS[slotIdx];
+  return player.roles.some(r=>s.roles.includes(r));
+}
+
+/* ---- slot matching ----
+   Drafted players can be moved, so "is there room for this man?" is no
+   longer "is an eligible slot empty?" — it's whether the whole XI can be
+   re-arranged to fit him. Kuhn's algorithm over eleven slots. A slot marked
+   RESERVED in `slotOf` is pinned and nobody may take it. */
+const RESERVED = -2;
+function augment(list, pi, slotOf, seen){
+  for(let s=0;s<SLOTS.length;s++){
+    if(seen[s] || !eligible(list[pi], s)) continue;
+    seen[s]=true;
+    if(slotOf[s]===-1 || (slotOf[s]>=0 && augment(list, slotOf[s], slotOf, seen))){
+      slotOf[s]=pi; return true;
+    }
+  }
+  return false;
+}
+function fitsAll(list, pinSlot){
+  const slotOf = new Array(SLOTS.length).fill(-1);
+  if(pinSlot!==undefined) slotOf[pinSlot]=RESERVED;
+  for(let i=0;i<list.length;i++){
+    const seen = new Array(SLOTS.length).fill(false);
+    if(pinSlot!==undefined) seen[pinSlot]=true;
+    if(!augment(list, i, slotOf, seen)) return null;
+  }
+  return slotOf;
+}
+function draftedXI(){ return G.xi.filter(Boolean); }
+/* Could this player join the XI at all, given a legal reshuffle? */
+function canJoin(p){ return fitsAll(draftedXI().concat([p])) !== null; }
+/* Which slots could he end up in, if we're allowed to shuffle the others? */
+function reachableSlots(p){
+  const others = draftedXI().filter(q=>q!==p);
+  const out=[];
+  for(let s=0;s<SLOTS.length;s++){
+    if(!eligible(p,s)) continue;
+    if(fitsAll(others, s)!==null) out.push(s);
+  }
+  return out;
+}
+/* Seat p at slot s, moving whoever is in the way. An empty slot is filled
+   directly so nobody else gets shuffled without cause. */
+function seatAt(p, s){
+  if(!eligible(p,s)) return false;
+  if(!G.xi[s]){ G.xi[s]=p; return true; }
+  const others = draftedXI().filter(q=>q!==p);
+  const slotOf = fitsAll(others, s);
+  if(!slotOf) return false;
+  const next = new Array(SLOTS.length).fill(null);
+  next[s]=p;
+  slotOf.forEach((pi,idx)=>{ if(pi>=0) next[idx]=others[pi]; });
+  G.xi = next;
+  return true;
+}
+/* How much a man loses by playing somewhere other than his trade.
+   v4 used a flat 0.9 for anything that wasn't the slot's listed role, which
+   punished a No.3 opener exactly as hard as it punished a top-order bat shoved
+   in at 5. Graded now: an exact match costs nothing, a legal-but-secondary
+   posting costs a little, and the far edge of eligibility costs real runs. */
+function fit(player, slotIdx){
+  const s = SLOTS[slotIdx], primary = player.roles[0];
+  if(s.roles[0] === primary) return 1.00;         // his job, his slot
+  if(s.roles.includes(primary)) return 0.97;      // slot lists his trade, just not first
+  if(player.roles.includes(s.roles[0])) return 0.94; // his second string is the slot's first
+  return 0.90;                                    // legal, but he's out of position
+}
+function slotRating(player, slotIdx){
+  if(!player) return 0;
+  return player.rating * fit(player, slotIdx);
+}
+/* Who is actually bowling. Slots 8-11 are the frontline; the all-rounder at 6
+   is a genuine fourth or fifth option and the match model uses him as one. */
+function attackShape(xi){
+  let paceN=0, spinN=0, paceSum=0, spinBest=0;
+  for(const i of [7,8,9,10]){
+    const p = xi[i]; if(!p) continue;
+    const r = slotRating(p,i);
+    if(p.roles.includes('spin') && !p.roles.includes('pace')){ spinN++; spinBest=Math.max(spinBest,r); }
+    else if(p.roles.includes('pace')){ paceN++; paceSum+=r; }
+    else { paceN++; paceSum+=r*0.9; }   // an all-rounder filling a bowling slot
+  }
+  const ar = xi[5];
+  const arBowl = ar && (ar.roles.includes('ar')||ar.roles.includes('pace')||ar.roles.includes('spin'))
+    ? slotRating(ar,5) : 0;
+  return {paceN, spinN, paceQ: paceN?paceSum/paceN:0, spinQ: spinBest, arBowl};
+}
+function scoreXI(xi){
+  const r = xi.map((p,i)=>slotRating(p,i));
+  const filled = xi.filter(Boolean).length;
+  let bw=0, bs=0;
+  for(let i=0;i<7;i++){ bs += r[i]*SLOTS[i].w; bw += SLOTS[i].w; }
+  const BAT = bs/bw;
+  const sh = attackShape(xi);
+  const att = (r[7]+r[8]+r[9]+r[10])/4;
+  let attBonus = 0;
+  if(xi[7] && xi[7].roles[0]==='spin') attBonus += 3;
+  /* Slots 10 and 11 are open, so read the attack that was actually built:
+     a second spinner turns a fourth-day pitch, a third quick hunts on a
+     green one. Each is worth something; neither is a free win. */
+  if(sh.paceN>=3) attBonus += 2;
+  if(sh.spinN>=2) attBonus += 2;
+  if(sh.arBowl>=76) attBonus += 2;   // a fifth bowler who can actually bowl
+  const ATTACK = clamp(att + attBonus);
+  const SPINE = (r[2]+r[6]+r[7]+r[8])/4;
+  const BALANCE = balanceOf(xi, sh);
+  const S = clamp(0.30*BAT + 0.32*ATTACK + 0.28*SPINE + 0.10*BALANCE);
+  return {BAT,ATTACK,SPINE,BALANCE,S,filled,shape:sh};
+}
+/* BALANCE used to be 50 + four small bonuses, so it topped out at 81 and cost
+   every side about two points of S no matter how well built it was. It is a
+   real 0-100 curve now: the five things that actually make a Shield side
+   balanced, each worth its own share, and 100 is reachable by a perfect XI. */
+function balanceOf(xi, sh){
+  let b = 0;
+  const ar = xi[5];                                   // genuine all-rounder at 6 - 26
+  b += !ar ? 0 : ar.roles[0]==='ar' ? 26 : ar.roles.includes('ar') ? 19 : 9;
+  const sp = xi[7];                                   // frontline spinner - 22
+  b += !sp ? 0 : sp.roles[0]==='spin' ? 22 : 13;
+  const k = xi[6];                                    // a keeper who can bat - 20
+  b += k ? Math.max(0, Math.min(20, (k.rating-66)*1.05)) : 0;
+  b += Math.min(18, Math.min(sh.paceN,3)*4 + Math.min(sh.spinN,2)*5);  // attack shape - 18
+  b += (xi[0]&&xi[0].roles.includes('open')?7:0)      // two genuine openers - 14
+     + (xi[1]&&xi[1].roles.includes('open')?7:0);
+  for(let i=0;i<11;i++) if(!xi[i]) b -= 9;            // a short side is unbalanced by definition
+  return clamp(b);
+}
+function clamp(x){ return Math.max(0,Math.min(100,x)); }
+function clampTo(x,lo,hi){ return Math.max(lo,Math.min(hi,x)); }
+
+/* ============================================================
+   THE MATCH MODEL
+   Every result comes from four innings, not one coin flip. You win by taking
+   twenty wickets inside the overs; you draw because the clock beat you; you
+   lose because your batting or your spine went and theirs did not. Nothing
+   here is ever shown to the player as a number.
+   ============================================================ */
+
+/* The one difficulty dial in the game. It shifts every rival's strength, and
+   it is solved by sim-test.js against the realistic drafter so that roughly
+   1-2% of honestly drafted sides go 11-0. Change the player pool and you must
+   re-solve it: `node sim-test.js --solve`. */
+/* 0.0 held until the Australian-international premium went into the pool above.
+   That lifted 191 of the 320 names and took the 11-0 rate from 1.7% to 3.5% -
+   the same draft, against rivals who had not moved. Re-solved to 2.1. */
+/* 2.1 held until v6 fixed the declaration bound. Captains who could not find a
+   safe target used to bat the third innings out, and one match in seven died
+   that way — free draws that were costing the player wins he had earned. Fixing
+   it took the 11-0 rate from 1.7% to 4.4% against rivals who had not moved, and
+   v6's weather model gave some of that back, because rain costs everyone results.
+   Re-solved to 3.7 with both in. */
+const DIFF = {rival: 3.7};
+
+const OVERS_PER_DAY = 96;   // as the Shield plays them
+
+/* Pitches. `runs` scales runs per wicket, `paceW`/`spinW` say how much of the
+   wicket-taking weight the surface hands to each discipline, and `wear` is how
+   much harder it gets to bat on with every innings that passes. A turner is
+   the strongest result pitch in the game; a road is where seasons go to draw. */
+const PITCHES = {
+  green:    {key:'green',    name:'Green seamer',  blurb:'grass left on it, and it will nip about all day',
+             runs:0.86, paceW:0.50, spinW:0.08, wear:0.02},
+  flat:     {key:'flat',     name:'Flat road',     blurb:'a road — you will have to bowl them out twice the hard way',
+             runs:1.15, paceW:0.16, spinW:0.16, wear:0.05},
+  turn:     {key:'turn',     name:'Dry turner',    blurb:'dry and already cracking, it will turn square by day three',
+             runs:0.94, paceW:0.12, spinW:0.56, wear:0.15},
+  balanced: {key:'balanced', name:'Balanced deck', blurb:'a true surface with something in it for everyone',
+             runs:1.00, paceW:0.30, spinW:0.26, wear:0.07},
+};
+/* Venue character. The Gabba and the WACA seam, Adelaide flattens out, the SCG
+   turns, the MCG and Bellerive sit in between. */
+const VENUE_PITCH = {
+  qld:{green:.40,flat:.15,turn:.10,balanced:.35},
+  wa: {green:.42,flat:.14,turn:.09,balanced:.35},
+  sa: {green:.13,flat:.45,turn:.14,balanced:.28},
+  nsw:{green:.13,flat:.19,turn:.42,balanced:.26},
+  vic:{green:.28,flat:.22,turn:.14,balanced:.36},
+  tas:{green:.32,flat:.19,turn:.11,balanced:.38},
+};
+/* Small, fast, seedable. A seed means the detailed final and the one-line
+   result it replaces are the same match, so 'play it out' can never be the
+   softer option. */
+function rngFrom(seed){
+  let a = seed>>>0;
+  return function(){
+    a = (a + 0x6D2B79F5)|0;
+    let t = Math.imul(a ^ (a>>>15), 1|a);
+    t = (t + Math.imul(t ^ (t>>>7), 61|t)) ^ t;
+    return ((t ^ (t>>>14))>>>0)/4294967296;
+  };
+}
+function pickR(arr, rng){ return arr[(rng()*arr.length)|0]; }
+function shuffleR(a, rng){
+  for(let i=a.length-1;i>0;i--){ const j=(rng()*(i+1))|0; [a[i],a[j]]=[a[j],a[i]]; }
+  return a;
+}
+function drawPitch(venueId, rng){
+  const w = VENUE_PITCH[venueId] || VENUE_PITCH.vic;
+  let t = rng();
+  for(const k in w){ t -= w[k]; if(t<=0) return k; }
+  return 'balanced';
+}
+
+/* ---- teams as the model sees them ---- */
+function teamFromXI(xi, st){
+  const sc = scoreXI(xi);
+  return {name:st.name, nick:st.nick, st:st.id, xi, human:true,
+          BAT:sc.BAT, ATTACK:sc.ATTACK, SPINE:sc.SPINE, BALANCE:sc.BALANCE, S:sc.S, shape:sc.shape};
+}
+/* A rival state, built around a target strength. Kept for the whole season so
+   the fixture list has an identity: one side you genuinely fear, a couple of
+   good ones, and a cellar-dweller you should be beating. */
+function rivalTeam(S, st, rng){
+  const j = s => (rng()+rng()-1)*s;
+  const BAT=clamp(S+j(6)), ATTACK=clamp(S+j(6)), SPINE=clamp(S+j(5));
+  const spinN = rng()<0.72 ? 1 : (rng()<0.55 ? 2 : 0);
+  return {name:st.name, nick:st.nick, st:st.id, xi:null, human:false,
+    BAT, ATTACK, SPINE, BALANCE:clamp(S+j(12)), S,
+    shape:{paceN:4-spinN, spinN, paceQ:clamp(ATTACK+j(4)),
+           spinQ: spinN?clamp(ATTACK+j(6)):0, arBowl: rng()<0.5?clamp(S-6+j(8)):0}};
+}
+
+/* ---- the three numbers a match actually turns on ---- */
+function attackPower(t, pitchKey){
+  const P = PITCHES[pitchKey], sh = t.shape;
+  /* Weight shifts onto whichever discipline the surface rewards. A side with
+     no frontline spinner reads as a 52 on a turner however good its quicks
+     are — that is the entire reason to carry one. */
+  const spin = sh.spinN ? sh.spinQ : 52;
+  const pace = sh.paceN ? sh.paceQ : 52;
+  let v = t.ATTACK*(1-P.paceW-P.spinW) + pace*P.paceW + spin*P.spinW;
+  v += Math.min(3.5, sh.arBowl*0.045);            // a fifth option keeps the frontline fresh
+  if(pitchKey==='flat'){                          // one-dimensional attacks have nowhere to go
+    const variety = Math.min(sh.paceN,2) + Math.min(sh.spinN,2);
+    v -= (4-variety)*2.2;
+  }
+  return v;
+}
+/* BAT carries most of this deliberately. v4's inversion came from attack
+   out-leveraging batting; here a batting deficit hurts more than an equal
+   attack surplus helps, which is how four-day cricket actually behaves — a
+   good attack can always take twenty wickets given time, but no attack can
+   win a match its batters cannot put runs on the board for. */
+function batPower(t, pitchKey, innNo){
+  const P = PITCHES[pitchKey];
+  return t.BAT*MODEL.batW + t.SPINE*MODEL.spineW - P.wear*(innNo-1)*30;
+}
+/* Every number the match model turns on, in one place, so tuning is an edit
+   here rather than an archaeology expedition. The defaults are set so that two
+   evenly matched sides bat about 105 overs an innings for about 330, which is
+   a Shield first innings, and a four-day game therefore only just fits four of
+   them. That tightness is what makes draws real. */
+const MODEL = {
+  rpwBase: 38.5,      // runs per wicket when bat and attack are level
+  rpoBase: 3.40,      // runs per over when bat and attack are level
+  batW: 0.85, spineW: 0.15,          // how a side's batting strength is read
+  gapScale: 48, gapFloor: 22,        // how a bat-minus-attack gap moves runs per wicket
+  gapRate: 60,        // and how much it moves the run rate
+  tail5: 0.85, tail8: 0.62,          // partnerships shrink down the order
+  surviveRpw: 1.22, surviveRpo: 0.82, // blocking: harder to dismiss, and slower
+  chaseRpw: 0.90,   chaseRpo: 1.15,   // going for it: quicker, and looser
+  quickRpw: 0.86,   quickRpo: 1.34,   // slogging towards a declaration
+  declBailWkts: 6, declBailShare: 0.65, // ... and when to stop slogging
+  bowlOutMin: 55,   bowlOutMax: 210,  // bounds on a captain's estimate
+  declOptimism: 1.10,                 // captains back themselves a little
+  /* Where a captain calls the first innings in, drawn per match. v5 used a flat
+     420 and the cliff was plain in the distribution: a fifth of all first
+     innings landed in the 400s and not one in ten thousand passed 500, which is
+     not how the Shield reads. Captains differ, and so do match situations, so
+     the point is a band wide enough to let the occasional 550 through and to
+     stop the 400s from stacking up against a wall. */
+  decl1Lo: 360,     decl1Hi: 520,
+  maxInn1: 130,     // and nobody bats past this many overs in the first innings
+  /* v6. The third innings had no cap of either kind, and it showed: a side
+     leading by 230 that could not find a safe declaration simply batted on in
+     survive mode for every over left in the match. Fourteen and a half per cent
+     of matches produced a third innings of 400 or more that was never declared,
+     and the audit's worst was 667. Nobody bats 160 overs in the third innings of
+     a four-day game, and nobody bats past a total this size with a lead. */
+  maxInn3: 120,     declare3: 480,
+  /* Erlang order for a partnership. A sum of k exponentials with the same mean
+     is tighter as k rises, so this dial moves the SPREAD of innings totals
+     without touching the average one. At 2 the tails were too fat in both
+     directions: 500-plus totals and sub-100 rollovers both turned up more often
+     than four-day cricket produces them. */
+  standShape: 3,
+  /* Batting a long way behind is harder than batting level, and the model had
+     no term for it, so a side 250 in arrears batted exactly as well second time
+     around as it had first time. Attacking fields, a bowling side with its tail
+     up, and no option but to keep going: runs per wicket takes a hit that scales
+     with the deficit and stops at `deficitMax`. */
+  deficitScale: 1500, deficitMax: 0.14,
+  minTarget: 210,     // no captain declares to set less than this
+  /* How far past what they could make on average the target has to sit. An
+     innings total is a sum of ten fat-tailed partnerships, so the mean is a
+     coin flip, not a safe target - set the target AT their average and they
+     chase it down better than a third of the time. 1.40 puts it far enough into
+     the tail that declaring is close to risk-free, which is what lets a captain
+     declare at all. Lower this and elite sides start losing matches they had
+     already won; that was the single biggest source of losses in testing. */
+  /* 1.40 in v5. v6 declares far more often, because v5's declaration bound was
+     broken and most captains never got to make the call at all - and every extra
+     declaration is another chance to hand over a chase. That took elite sides'
+     losses from 5.1% of matches to 7.0% and dropped their draws-as-a-share-of
+     -non-wins to 79.6%, under the 80% this model is held to. 1.50 buys it back:
+     bigger targets, 6.6% losses, 81.2% draws, and the 11-0 rate still inside its
+     band. Do not lower it without re-checking both. */
+  declSafety: 1.50,
+  /* When a chase gets shut down and played for the draw. Shield sides bail out
+     of a losing chase early and openly - four down and needing near four an
+     over, the pads go on and the game is dead. Modelling that is most of what
+     keeps a good side's non-wins as draws instead of defeats. */
+  /* Rate, and rate only. v6 tried adding a runs test as well - bail when you need
+     more than the wickets you have left are worth - on the theory that it would
+     cut the "bowled out chasing" defeats that make up two thirds of an elite
+     side's losses. It is bad cricket and it backfired twice over. Four down
+     needing 250 off ninety is 2.8 an over, which is a live chase that real sides
+     go on to win; and a side that shuts up shop is HARDER to dismiss, so half of
+     the ones that bailed then crept past the target while blocking. Elite losses
+     went up, from 6.6% of matches to 7.6%. Rate is the honest test. */
+  abandonWkts: 4, abandonRate: 3.8,
+  minDeclOvers: 12,                   // below this there is no declaration worth making
+};
+/* What ten wickets costs in whole-partnership terms, given the tail multipliers
+   above: five full stands, two at tail5, three at tail8. Used to turn a runs-per
+   -wicket figure into an expected innings length without simulating it. */
+const WKT_COST = 5 + 2*MODEL.tail5 + 3*MODEL.tail8;
+/* Diminishing returns on an overwhelming attack. Past a point a bowling side
+   cannot do better than take ten wickets cheaply, and a further ten points of
+   attack rating buys nothing — whereas a batting deficit keeps costing runs
+   every single innings. Without this floor, an XI of all-time bowlers with no
+   batting was the strongest build in the game, which is the wrong lesson. */
+function runsPerWicket(bat, bowl, P){
+  const gap = Math.max(bat-bowl, -MODEL.gapFloor);
+  return Math.max(9, MODEL.rpwBase*Math.exp(gap/MODEL.gapScale)*P.runs);
+}
+function runRate(bat, bowl, P){
+  return clampTo(MODEL.rpoBase + (bat-bowl)/MODEL.gapRate + (P.runs-1)*0.85, 2.5, 4.4);
+}
+/* How many overs this attack reckons it needs to take ten wickets against a
+   side batting to save the game. This one function is the draw trap.
+
+   It used to be a straight line in attack rating alone, tuned by hand, and it
+   disagreed badly with the innings the model then actually simulated: a captain
+   would declare believing 96 overs was enough, the rearguard would survive 170,
+   and the match died as a draw with nobody having made a mistake. Worse, it
+   ignored the opposition entirely, so bowling out the wooden-spoon side and
+   bowling out the best rival in the competition were priced the same.
+
+   It is now read straight off the model's own arithmetic - the survive-mode
+   runs per wicket and run rate for this exact matchup on this exact pitch - so
+   the estimate and the innings can no longer disagree. `declOptimism` is the
+   only thumb on it: captains back themselves slightly, which is what makes
+   declarations, and therefore results, happen at all. */
+function oversToBowlOut(bat, bowl, P){
+  const rpw = runsPerWicket(bat, bowl, P)*MODEL.surviveRpw;
+  const rpo = runRate(bat, bowl, P)*MODEL.surviveRpo;
+  return clampTo(rpw*WKT_COST/rpo*MODEL.declOptimism, MODEL.bowlOutMin, MODEL.bowlOutMax);
+}
+/* The most a side could make batting last in `overs` overs, which is bounded by
+   two separate things and by whichever of them runs out first: their ten wickets
+   and the clock. Both bounds are read off the model's own arithmetic for this
+   exact matchup, so a captain's estimate and the innings that follows it cannot
+   disagree.
+
+   v5 took the LARGER of the two and it broke declarations outright. With a
+   hundred and sixty overs left, the clock bound came out at 160 x 4.5 = 720
+   runs, so no lead short of seven hundred ever looked safe, the captain refused
+   to declare, and his side batted on in survive mode until the match died. That
+   one line is where `480/6d · 254 · 465/10 · drawn` came from. The honest bound
+   is the smaller of the two: a side cannot bat past ten wickets however long you
+   give it, and cannot bat past the clock however many wickets it has left. */
+function chaseCeiling(bat, bowl, P, overs){
+  const byWickets = runsPerWicket(bat, bowl, P)*MODEL.chaseRpw*WKT_COST;
+  const byClock   = overs*runRate(bat, bowl, P)*MODEL.chaseRpo;
+  return Math.min(byWickets, byClock);
+}
+
+/* ---- weather ----
+   Overs lost to rain, drawn once per match from the seeded stream before a ball
+   is bowled, so the weather belongs to the fixture rather than being applied to
+   the result afterwards. Four-day cricket in Australia loses time more often
+   than not, and the overs it loses are the commonest reason a live match dies:
+   a session gone is an annoyance, most of a day is usually a draw, and a
+   washout is a draw before anyone has done anything wrong. Scaled by days, so
+   the five-day final loses proportionally more. */
+const WEATHER = [
+  {p:0.48, lo:0,  hi:0,   tag:null},        // dry all four days
+  {p:0.26, lo:12, hi:38,  tag:'session'},   // a session in the sheds
+  {p:0.18, lo:38, hi:96,  tag:'day'},       // the best part of a day
+  {p:0.08, lo:96, hi:170, tag:'washout'},   // days, and nothing anyone can do
+];
+/* How much lost time it takes before rain is the story rather than a footnote.
+   Below this the match still had time for a result and whatever happened is on
+   the cricket; at or above it, a draw is fairly called rain-affected. */
+const RAIN_DECISIVE = 30;
+function drawWeather(days, rng){
+  const scale = days/4;
+  let t = rng();
+  for(const w of WEATHER){
+    t -= w.p;
+    if(t<=0){
+      if(!w.tag) return {lost:0, tag:null};
+      return {lost:Math.round((w.lo + rng()*(w.hi-w.lo))*scale), tag:w.tag};
+    }
+  }
+  return {lost:0, tag:null};
+}
+
+/* ---- scorecards (only built when a match is being shown) ---- */
+const BAT_EXPECT = [1.00,1.00,1.05,1.05,0.95,0.85,0.80,0.45,0.35,0.28,0.20];
+function battingCards(t){
+  const out=[];
+  for(let i=0;i<11;i++){
+    const p = t.xi ? t.xi[i] : null;
+    out.push({p, name:p?p.name:null, slot:i, runs:0, balls:0, out:false, notOut:true,
+      w: (p ? Math.max(5, slotRating(p,i)-50) : 8) * BAT_EXPECT[i]});
+  }
+  return out;
+}
+function bowlingCards(t, pitchKey){
+  if(!t.xi) return null;
+  const P = PITCHES[pitchKey], out=[];
+  const add=(p,slot,share)=>{
+    if(!p) return;
+    const spin = p.roles.includes('spin') && !p.roles.includes('pace');
+    let w = Math.max(6, slotRating(p,slot)-46);
+    w *= spin ? (0.70+P.spinW*1.7) : (0.78+P.paceW*1.4);
+    out.push({p, name:p.name, slot, spin, w:w*share, wkts:0, runs:0, overs:0});
+  };
+  for(const i of [7,8,9,10]) add(t.xi[i], i, 1);
+  const ar = t.xi[5];
+  if(ar && (ar.roles.includes('ar')||ar.roles.includes('pace')||ar.roles.includes('spin'))) add(ar, 5, 0.55);
+  return out.length ? out : null;
+}
+/* Takes an already-drawn roll rather than the generator itself. The scorecard
+   is optional detail, but the rolls that build it must be pulled from the
+   stream whether or not anyone is looking - see the parity note in simInnings. */
+function wpickIdx(arr, roll){
+  let tot=0; for(const x of arr) tot+=x.w;
+  let t = roll*tot;
+  for(let i=0;i<arr.length;i++){ t-=arr[i].w; if(t<=0) return i; }
+  return arr.length-1;
+}
+/* How many random draws the bowling figures consume at the end of an innings.
+   Fixed, and always taken, so a four-man attack and a five-man one leave the
+   stream in the same place. */
+const BOWL_FIG_ROLLS = 5;
+/* (Dismissal wording lives with the UI, in the second script block - it is a
+   rendering concern and the model has no opinion on how a man got out.) */
+
+/* ---- one innings ---- */
+/* Runs accrue partnership by partnership until ten wickets fall, the overs run
+   out, the target is passed, or the captain calls them in. The 100-over marks
+   are read off on the way past because that is where the Shield reads its
+   bonus points. */
+function simInnings(bat, bowl, pitchKey, innNo, oversAvail, opt, rng){
+  opt = opt || {};
+  const P = PITCHES[pitchKey];
+  if(!(oversAvail > 0)){
+    return {runs:0, wkts:0, overs:0, end:'notime', runsAt100:0, wktsAt100:0,
+            bats:null, bowls:null, pitch:pitchKey, declared:false, empty:true};
+  }
+  const bp = batPower(bat, pitchKey, innNo) + (opt.homeEdge||0);
+  const ap = attackPower(bowl, pitchKey);
+  let rpw0 = runsPerWicket(bp, ap, P);
+  const rpo0 = runRate(bp, ap, P);
+  /* Intent changes both numbers, not just the scoring rate. A side blocking to
+     save a game is far harder to dismiss per over than one playing normally,
+     which is exactly why a fourth-innings rearguard works. */
+  let mode = opt.chase ? 'chase' : opt.survive ? 'survive' : opt.quick ? 'quick' : 'normal';
+  const MULT = {
+    normal:  [1, 1],
+    chase:   [MODEL.chaseRpw,   MODEL.chaseRpo],
+    survive: [MODEL.surviveRpw, MODEL.surviveRpo],
+    quick:   [MODEL.quickRpw,   MODEL.quickRpo],
+  };
+  let rpw = rpw0*MULT[mode][0], rpo = rpo0*MULT[mode][1];
+  /* Scoreboard pressure. Batting a long way behind is harder than batting level
+     and v5 had no term for it at all, so a side 250 in arrears batted second
+     time around exactly as well as it had first time. Applied to the base as
+     well as the current mode, so switching intent mid-innings does not shed it. */
+  let deficitDrag = 1;
+  if(opt.deficit>0){
+    deficitDrag = 1 - Math.min(MODEL.deficitMax, opt.deficit/MODEL.deficitScale);
+    rpw0 *= deficitDrag; rpw *= deficitDrag;
+  }
+
+  /* PARITY. `detail` decides whether a scorecard gets built, and nothing else.
+     The rolls that drive the scorecard are drawn from the stream on every pass,
+     shown or not, so simMatch(...,detail=true) and simMatch(...,detail=false)
+     return the identical match. Without that, playing the final out would be a
+     different match from the one-line result it replaces - a second roll of the
+     dice dressed up as a replay. sim-test.js asserts it on every run. */
+  const bats  = opt.detail ? battingCards(bat) : null;
+  const bowls = opt.detail ? bowlingCards(bowl, pitchKey) : null;
+  /* Partnerships, recorded rather than invented. The detailed final needs to say
+     "they lost four for thirty-one after tea" and have it be true, so the stands
+     that actually happened are kept. Recording costs no random draws, so parity
+     is unaffected. */
+  const stands = opt.detail ? [] : null;
+  let runs=0, wkts=0, overs=0, runsAt100=null, wktsAt100=null, end='allout';
+  let striker=0, partner=1, next=2;
+
+  while(wkts<10){
+    if(overs >= oversAvail){ end='time'; break; }
+    /* Erlang-k rather than a plain exponential. A single exponential puts far
+       too much mass near zero, so a good batting side was being routed for 125
+       several times a season. Summing k of them and scaling by 1/k holds the mean
+       partnership at exactly `rpw` whatever k is, and raising k narrows the
+       spread: v5 ran at k=2 and produced 500-plus totals and sub-100 rollovers
+       more often than four-day cricket does, so v6 runs at MODEL.standShape.
+       There is still a fat tail - the occasional 250 stand is the point - it is
+       just no longer fat enough to post 600 twice a season. */
+    let stand = 0;
+    for(let k=0;k<MODEL.standShape;k++) stand -= Math.log(1-rng()*0.999999);
+    stand *= rpw/MODEL.standShape;
+    if(wkts>=7) stand *= MODEL.tail8; else if(wkts>=5) stand *= MODEL.tail5;
+    let ov = (stand/rpo)*(0.85+rng()*0.30);
+    let cut = null;
+    if(opt.target!=null && runs+stand >= opt.target){
+      const need=Math.max(0, opt.target-runs); ov*=need/Math.max(stand,1e-9); stand=need; cut='chased';
+    }
+    if(!cut && opt.declareAt!=null && runs+stand >= opt.declareAt){
+      const need=Math.max(0, opt.declareAt-runs); ov*=need/Math.max(stand,1e-9); stand=need; cut='declared';
+    }
+    if(overs+ov > oversAvail){
+      const f=(oversAvail-overs)/Math.max(ov,1e-9); ov*=f; stand*=f; cut='time';
+    }
+    if(runsAt100===null && overs+ov >= 100){
+      const f=(100-overs)/Math.max(ov,1e-9);
+      runsAt100=Math.round(runs+stand*f); wktsAt100=wkts;
+    }
+    runs+=stand; overs+=ov;
+    const jitter=0.75+rng()*0.5;          // drawn every pass — see PARITY above
+    if(bats){
+      const sw=bats[striker].w, pw=bats[partner].w, share=sw/Math.max(sw+pw,1e-9);
+      const a=Math.max(0, Math.min(stand, stand*share*jitter));
+      bats[striker].runs+=a; bats[partner].runs+=stand-a;
+      stands.push({wkt:wkts+1, runs:Math.round(stand), overs:Math.round(ov*10)/10,
+                   at:Math.round(runs), a:striker, b:partner});
+    }
+    if(cut){ end=cut; break; }
+    wkts++;
+    const outRoll=rng(), bowlRoll=rng();  // likewise
+    let outIdx=striker;
+    if(bats){
+      // the weaker man at the crease goes more often, but not always
+      const a=bats[striker], b=bats[partner];
+      outIdx = (outRoll < b.w/Math.max(a.w+b.w,1e-9)) ? striker : partner;
+      bats[outIdx].out=true; bats[outIdx].notOut=false;
+      if(bowls){ const bi=wpickIdx(bowls,bowlRoll); bowls[bi].wkts++; bats[outIdx].byIdx=bi; }
+    }
+    if(next>10){ end='allout'; break; }
+    if(outIdx===partner) partner=next; else striker=next;
+    next++;
+    /* Sides abandon chases. Five down and well short of the target, a Shield
+       side shuts up shop and plays for the draw rather than batting on into a
+       defeat. Without this the model committed to every chase to the last
+       wicket, and that single behaviour was the biggest source of losses for
+       sides that had no business losing. */
+    if(mode==='chase' && wkts>=MODEL.abandonWkts && opt.target!=null){
+      const oversRemain = oversAvail-overs;
+      const needRate = (opt.target-runs)/Math.max(oversRemain,1);
+      if(needRate > MODEL.abandonRate){
+        mode='survive';
+        rpw = rpw0*MULT.survive[0]; rpo = rpo0*MULT.survive[1];
+      }
+    }
+    /* Declarations get abandoned too, and for the same reason. A side slogging
+       towards a declaration that loses six cheaply stops slogging: the target it
+       could set from here is one the opposition would fancy, so batting on and
+       taking the draw is strictly better than handing over a gettable chase.
+       Without this, the largest single source of defeat for an elite side was
+       collapsing while trying to set up a win it did not need - 60% of all
+       losses by sides rated 88 or better, in a model that is supposed to have
+       them losing almost never. */
+    if(mode==='quick' && wkts>=MODEL.declBailWkts && opt.declareAt!=null
+       && runs < opt.declareAt*MODEL.declBailShare){
+      mode='normal'; rpw = rpw0; rpo = rpo0;
+    }
+  }
+  if(runsAt100===null){ runsAt100=Math.round(runs); wktsAt100=wkts; }  // never reached 100 overs
+  runs=Math.round(runs);
+  if(bats){
+    let acc=0;
+    for(const b of bats) b.runs=Math.round(b.runs);
+    // rounding drift lands on the top scorer, so the card always adds up
+    for(const b of bats) acc+=b.runs;
+    if(bats.length){
+      const top=bats.reduce((x,y)=>y.runs>x.runs?y:x, bats[0]);
+      top.runs += runs-acc;
+      if(top.runs<0){ top.runs=0; }
+    }
+  }
+  const figRolls=[];                       // fixed count, always drawn — see PARITY
+  for(let i=0;i<BOWL_FIG_ROLLS;i++) figRolls.push(rng());
+  if(bowls){
+    let tw=0; for(const b of bowls) tw+=b.w;
+    bowls.forEach((b,i)=>{
+      b.overs=Math.round(overs*(b.w/Math.max(tw,1e-9))*10)/10;
+      b.runs =Math.round(runs *(b.w/Math.max(tw,1e-9))*(0.75+figRolls[i%BOWL_FIG_ROLLS]*0.5));
+    });
+  }
+  return {runs, wkts, overs:Math.round(overs*10)/10, end, runsAt100, wktsAt100,
+          bats, bowls, stands, oversAvail, pitch:pitchKey, declared:end==='declared',
+          target:opt.target!=null?opt.target:null};
+}
+
+/* ---- one match ---- */
+function simMatch(home, away, venueId, days, seed, detail){
+  const rng = rngFrom(seed);
+  const scheduled = days*OVERS_PER_DAY;
+  /* Weather first, before the pitch or the toss, because it changes the size of
+     the match everything else is played inside. A floor of 40 overs means even a
+     washout leaves a token day's cricket rather than an empty scorecard. */
+  const wx = drawWeather(days, rng);
+  const oversLost = Math.min(wx.lost, scheduled-40);
+  const totalOvers = scheduled - Math.max(0, oversLost);
+  const pitchKey = drawPitch(venueId, rng);
+  const HOME_EDGE = 2;
+  const edge = t => (t===home ? HOME_EDGE : 0);
+
+  const tossWinner = rng()<0.5 ? home : away;
+  const batFirstP = pitchKey==='green' ? 0.30 : pitchKey==='flat' ? 0.88 : pitchKey==='turn' ? 0.82 : 0.74;
+  const A = rng()<batFirstP ? tossWinner : (tossWinner===home?away:home);   // bats first
+  const B = A===home ? away : home;
+
+  let left = totalOvers;
+  const inns = [];
+  /* Captains declare first innings too. Without this, sides that are never
+     bowled out simply bat until the overs cap and post 650, which is not a
+     Shield score and quietly removes the second innings from the match. Drawn
+     from a band rather than fixed — see MODEL.decl1Lo. */
+  const dec1 = Math.round(MODEL.decl1Lo + rng()*(MODEL.decl1Hi-MODEL.decl1Lo))
+             + (pitchKey==='flat'?60:0);
+  const i1 = simInnings(A,B,pitchKey,1, Math.min(left,MODEL.maxInn1),
+    {homeEdge:edge(A), detail, declareAt:dec1}, rng);
+  left -= i1.overs; inns.push({side:A, inn:i1});
+  const i2 = simInnings(B,A,pitchKey,2, Math.min(left,MODEL.maxInn1),
+    {homeEdge:edge(B), detail, declareAt:Math.max(dec1, i1.runs+150)}, rng);
+  left -= i2.overs; inns.push({side:B, inn:i2});
+
+  const lead1 = i1.runs - i2.runs;
+  let winner=null, loser=null, margin=null, drawn=false, drawReason=null;
+
+  if(lead1>=200 && left>150 && i2.wkts===10 && rng()<0.5){
+    /* follow-on: B bats again, still behind. `deficit` is the whole point of the
+       follow-on and v5 did not pass it, so a side sent in 250 behind batted as if
+       the scoreboard read nothing. Capped at maxInn3 overs like any third
+       innings, and with the same ceiling on the total. */
+    const i3 = simInnings(B,A,pitchKey,3, Math.min(left,MODEL.maxInn3),
+      {homeEdge:edge(B), detail, survive:true, deficit:lead1, declareAt:MODEL.declare3}, rng);
+    left -= i3.overs; inns.push({side:B, inn:i3});
+    const short = lead1 - i3.runs;               // how far B still trails
+    if(i3.wkts<10){ drawn=true; drawReason='followon'; }  // survived it, that's the draw
+    else if(short>0){ winner=A; loser=B; margin=`by an innings and ${short} runs`; }
+    else {
+      const target = -short+1;                   // B erased it; A has a small chase
+      if(left<6){ drawn=true; drawReason='time'; }  // no time left to bat it
+      else {
+        const i4 = simInnings(A,B,pitchKey,4, left, {homeEdge:edge(A), detail, target, chase:true}, rng);
+        inns.push({side:A, inn:i4});
+        if(i4.runs>=target){ winner=A; loser=B; margin=`by ${10-i4.wkts} wickets`; }
+        else if(i4.wkts===10){ winner=B; loser=A; margin=`by ${target-1-i4.runs} runs`; }
+        else { drawn=true; drawReason='rearguard'; }
+      }
+    }
+  } else {
+    /* A bats again and has to judge the declaration. Whatever time its own
+       attack needs to take ten wickets is time it cannot spend batting.
+
+       The target is set from the TIME being given away, not from a fixed lead.
+       v5's first cut declared at a flat 240 lead, which meant every single
+       declaration set exactly 241 however many overs were left — a gift of a
+       chase, and the largest single source of losses in the model. A captain
+       giving away 90 overs wants a target the opposition would have to score
+       at close to four an over to reach. */
+    /* The declaration. This is the single most important judgement in the model
+       and the first cut got it backwards.
+
+       v5's first attempt asked "would this target require them to score at 2.6
+       an over?" - a flat rate, blind to who was batting. That test is hardest to
+       pass exactly when you are most dominant: pile up a 250 lead against a poor
+       side and the rate they'd need is low, so the captain refused to declare,
+       batted on, and drew a game he had already won. It is why the flat-track
+       bully drew nine and a half out of ten.
+
+       The honest question is not what rate the target implies, it is whether
+       they can physically make it - which is bounded by their ten wickets and by
+       the clock, whichever runs out first. Set the target past that with a
+       margin and the worst case is a draw, so declaring costs nothing. */
+    const Pk = PITCHES[pitchKey];
+    const bpB = batPower(B,pitchKey,4)+edge(B), apA = attackPower(A,pitchKey);
+    const need = oversToBowlOut(bpB, apA, Pk);
+    const room = Math.max(0, left-need);
+    const oversGiven = Math.min(left, need);
+    /* A target is safe once it sits past the most they could possibly make in the
+       overs they are being given - see chaseCeiling, which bounds that by their
+       ten wickets AND by the clock and takes the smaller. v5 took the larger, and
+       over a hundred and sixty overs the clock bound came out at seven hundred
+       runs. No lead ever looked safe, so the captain never declared: he batted on
+       in survive mode with a 230-run lead until the match died. One match in seven
+       produced an undeclared third innings of 400 or more, and the audit's worst
+       was 667. */
+    const safe = Math.max(MODEL.minTarget,
+      Math.round(chaseCeiling(bpB, apA, Pk, oversGiven)*MODEL.declSafety));
+    /* Can we actually get there in the time we can spare? Slogging, because a
+       side batting towards a declaration is not batting properly. */
+    const ownRpo = runRate(batPower(A,pitchKey,3)+edge(A), attackPower(B,pitchKey), Pk)*MODEL.quickRpo;
+    const worthDeclaring = room > MODEL.minDeclOvers && lead1 + room*ownRpo >= safe;
+    /* No declaration worth making means the match is heading for a draw, and a
+       Shield captain does not hand over a chase he might lose for the sake of a
+       punt - he bats. That instinct was right in v5; only the arithmetic above it
+       was wrong. What v5 got wrong here as well was letting the innings run: every
+       over left in the match, no declaration point, and 667 on the board. Both are
+       capped now, and `deficit` bites only when A is genuinely behind, which is the
+       one case where this branch is a rearguard rather than a side sitting on a
+       lead and running the clock down. */
+    const i3 = worthDeclaring
+      ? simInnings(A,B,pitchKey,3, Math.min(room,left),
+          {homeEdge:edge(A), detail, declareAt:Math.max(30, safe-lead1), quick:true}, rng)
+      : simInnings(A,B,pitchKey,3, Math.min(left,MODEL.maxInn3),
+          {homeEdge:edge(A), detail, survive:true, declareAt:MODEL.declare3,
+           deficit:Math.max(0,-lead1)}, rng);
+    left -= i3.overs; inns.push({side:A, inn:i3});
+    const target = lead1 + i3.runs + 1;
+    if(target<=0){
+      /* A batted again and is still behind — it was bowled out twice for less
+         than B made once. B does not have to bat at all. */
+      if(i3.wkts===10){ winner=B; loser=A; margin=`by an innings and ${1-target} runs`; }
+      else { drawn=true; drawReason='time'; }
+    } else if(left<6){
+      drawn=true; drawReason='time';                 // declared too late, or no time was left
+    } else {
+      const reqRate = target/left;
+      const gettable = reqRate<3.6 && target<420;
+      const i4 = simInnings(B,A,pitchKey,4, left,
+        {homeEdge:edge(B), detail, target, chase:gettable, survive:!gettable,
+         deficit:gettable?0:Math.max(0,lead1)}, rng);
+      inns.push({side:B, inn:i4});
+      if(i4.runs>=target){ winner=B; loser=A; margin=`by ${10-i4.wkts} wickets`; }
+      else if(i4.wkts===10){ winner=A; loser=B; margin=`by ${target-1-i4.runs} runs`; }
+      /* Both of these are draws and they are not the same draw. Six or more down
+         at the close is a side that hung on; anything fewer is a bowling side
+         that simply ran out of overs. v5 called every one of them the same thing,
+         which made a season of draws read as one repeated sentence. Six is where
+         the simulated distribution puts the top tenth of drawn fourth innings,
+         so 'they held on' stays a thing that happened rather than the default. */
+      else { drawn=true; drawReason = i4.wkts>=6 ? 'rearguard' : 'time'; }
+    }
+  }
+
+  /* Why it was drawn, as a key rather than a sentence - the model has no opinion
+     on how a draw should be worded, only on what caused it. Rain outranks the
+     cricketing reason: once thirty overs or more have gone, a live match that
+     died did so because the weather took the time it needed, and calling that a
+     rearguard would be giving the batters credit the clouds earned. */
+  if(drawn && oversLost>=RAIN_DECISIVE) drawReason='rain';
+
+  /* Shield bonus points: 0.01 a run over 200 in the first 100 overs of your own
+     first innings, 0.1 a wicket taken in the first 100 overs of theirs. */
+  const bpA = 0.01*Math.max(0, i1.runsAt100-200) + 0.1*i2.wktsAt100;
+  const bpB = 0.01*Math.max(0, i2.runsAt100-200) + 0.1*i1.wktsAt100;
+  const bonus = new Map([[A, Math.round(bpA*100)/100], [B, Math.round(bpB*100)/100]]);
+  let totalOversBowled = 0; for(const x of inns) totalOversBowled += x.inn.overs;
+
+  return {home, away, battedFirst:A, pitch:pitchKey, venue:venueId, days,
+          inns, winner, loser, margin, drawn, drawReason, bonus,
+          scheduledOvers:scheduled, oversLost:Math.max(0,oversLost),
+          rain:oversLost>0, rainAffected:oversLost>=RAIN_DECISIVE, weather:wx.tag,
+          oversBowled:Math.round(totalOversBowled*10)/10, seed};
+}
+
+/* ============================================================
+   THE SEASON — six states, thirty matches, a real ladder
+   ============================================================ */
+const RIVAL_BANDS = [[82,86],[77,81],[75,79],[71,75],[68,72]];
+const PTS_WIN = 6, PTS_DRAW = 1;
+
+function runSeason(myXI, seed, opt){
+  opt = opt||{};
+  const rng = rngFrom(seed);
+  // you replace the state you drafted most from
+  const counts={};
+  for(const p of myXI){ if(p) counts[p.st]=(counts[p.st]||0)+1; }
+  let myState=STATES[0], mx=-1;
+  for(const s of STATES){ if((counts[s.id]||0)>mx){ mx=counts[s.id]||0; myState=s; } }
+
+  const me = teamFromXI(myXI, myState);
+  const rivalStates = shuffleR(STATES.filter(s=>s.id!==myState.id), rng);
+  const teams = [me];
+  rivalStates.forEach((st,i)=>{
+    const [lo,hi] = RIVAL_BANDS[i];
+    teams.push(rivalTeam(clamp(lo + rng()*(hi-lo) + DIFF.rival), st, rng));
+  });
+
+  /* Every side gets real names, not just the two finalists. A card that showed
+     your batting in full and then "Victoria 284" for theirs read as a scorecard
+     with half the match missing, so the XIs are built for all six here. Built
+     off a SEPARATE generator, so not one draw is taken from the season's own
+     stream: the results are identical whether or not anyone opens a card, and
+     naming a side changes nothing about how it plays. Only BAT, ATTACK, SPINE
+     and shape drive the match, and those come from rivalTeam. */
+  const nameRng = rngFrom((seed^0x9e3779b9)>>>0);
+  for(const t of teams) if(!t.xi) t.xi = rivalXI(t.st, t.S, nameRng);
+
+  const table = new Map(teams.map(t=>[t,{t, P:0, W:0, D:0, L:0, bonus:0, pts:0}]));
+  const fixtures=[];
+  for(let i=0;i<teams.length;i++) for(let j=0;j<teams.length;j++) if(i!==j) fixtures.push({h:i,a:j});
+  shuffleR(fixtures, rng);
+
+  const myGames=[];
+  fixtures.forEach((fx,n)=>{
+    const H=teams[fx.h], Aw=teams[fx.a];
+    const mine = H===me || Aw===me;
+    const m = simMatch(H, Aw, H.st, 4, (seed^(n*2654435761))>>>0, !!(mine && opt.detail));
+    const rh=table.get(H), ra=table.get(Aw);
+    rh.P++; ra.P++;
+    rh.bonus += m.bonus.get(H); ra.bonus += m.bonus.get(Aw);
+    if(m.drawn){ rh.D++; ra.D++; rh.pts+=PTS_DRAW; ra.pts+=PTS_DRAW; }
+    else {
+      const wr=table.get(m.winner), lr=table.get(m.loser);
+      wr.W++; lr.L++; wr.pts+=PTS_WIN;
+    }
+    if(mine) myGames.push(m);
+  });
+  for(const r of table.values()) r.pts = Math.round((r.pts + r.bonus)*100)/100;
+
+  /* Ladder: points, then wins, then bonus. Top two play the final and first
+     place hosts it, exactly as the Shield does it. */
+  const ladder = [...table.values()].sort((a,b)=> b.pts-a.pts || b.W-a.W || b.bonus-a.bonus);
+  const myRow = table.get(me);
+  const myPos = ladder.indexOf(myRow)+1;
+  const madeFinal = myPos<=2;
+
+  let final=null, finalWon=false, shieldWon=false, finalNote=null;
+  if(madeFinal){
+    const host = ladder[0].t, visitor = ladder[1].t;
+    /* Both finalists already carry a named XI - see the naming pass above - so
+       the final can be read ball by ball without inventing anyone here. */
+    final = simMatch(host, visitor, host.st, 5, (seed^0x5bf03635)>>>0, !!opt.detail);
+    if(final.drawn){
+      /* A drawn final that reaches 270 overs goes to whoever earned more bonus
+         points in the match itself. Short of that it reverts to the ladder.
+
+         v5 called the short version 'rain' with no weather model behind it to
+         make that true. There is one now, so the note says what actually
+         happened: rain if the clouds took the overs, the clock if they did not. */
+      if(final.oversBowled>=270 && !final.rainAffected){
+        const bh=final.bonus.get(host), bv=final.bonus.get(visitor);
+        shieldWon = (bh>=bv) ? host===me : visitor===me;
+        finalNote = 'drawn — decided on bonus points';
+      } else {
+        shieldWon = host===me;
+        finalNote = final.rainAffected
+          ? `drawn — rain took ${final.oversLost} overs, and the ladder decided it`
+          : 'drawn — and the ladder decided it';
+      }
+    } else {
+      finalWon = final.winner===me;
+      shieldWon = finalWon;
+    }
+  }
+
+  const W = myGames.filter(m=>m.winner===me).length;
+  const D = myGames.filter(m=>m.drawn).length;
+  const L = myGames.filter(m=>m.loser===me).length;
+  const perfect = W===10 && final && finalWon;
+  /* THE RECORD THE PLAYER ACTUALLY FINISHED ON, final included, settled here
+     where the final's result is already known.
+
+     W, D and L above count the ten ROUND games and nothing else, which is what
+     the ladder and the tiers want. v5's header read them straight, so a side that
+     won the final to go eleven from eleven displayed 10-0-0 while the form strip
+     beside it showed eleven squares and the confetti was already falling. The fix
+     is not to patch the header: it is to compute the full record once, in the
+     model, so no screen can read a version of the season that stops a match
+     early. Everything user-facing reads R.record; nothing recomputes it. */
+  const finRes = !final ? null : final.drawn ? 'D' : final.winner===me ? 'W' : 'L';
+  const record = {
+    W: W + (finRes==='W'?1:0),
+    D: D + (finRes==='D'?1:0),
+    L: L + (finRes==='L'?1:0),
+    games: myGames.length + (final?1:0),
+    final: finRes,
+  };
+  return {me, myState, teams, ladder, myPos, madeFinal, myGames, final,
+          finalWon, shieldWon, finalNote, W, D, L, record, perfect, drafted:mx, seed};
+}
+
+/* ============================================================
+   THE REALISTIC DRAFTER
+   What a human actually does: one spin a round, two respins for the entire
+   draft, takes the best available about half the time, something near it
+   usually, and now and then chases the biggest name on the board instead.
+   The harness tunes difficulty against this, not against a bot that gets
+   three pools a round.
+   ============================================================ */
+function cellOptions(st, dec, xi, taken){
+  const out=[];
+  for(const p of POOL_INDEX.get(st+'|'+dec)||[]){
+    if(taken.has(p.name)) continue;
+    for(const si of PRIORITY){
+      if(xi[si] || !eligible(p,si)) continue;
+      out.push({player:p, slot:si, eff:slotRating(p,si)});
+      break;
+    }
+  }
+  return out;
+}
+function realisticDraft(rng, respinBudget){
+  const xi=new Array(11).fill(null), taken=new Set();
+  let respins = respinBudget==null ? 2 : respinBudget;
+  for(let r=0;r<11;r++){
+    let opts = cellOptions(pickR(STATES,rng).id, pickR(DECADES,rng), xi, taken);
+    // a dead cell rerolls for free; a merely poor one is what respins are for
+    while(!opts.length) opts = cellOptions(pickR(STATES,rng).id, pickR(DECADES,rng), xi, taken);
+    while(respins>0 && Math.max(...opts.map(o=>o.eff)) < 78){
+      respins--;
+      opts = cellOptions(pickR(STATES,rng).id, pickR(DECADES,rng), xi, taken);
+      while(!opts.length) opts = cellOptions(pickR(STATES,rng).id, pickR(DECADES,rng), xi, taken);
+    }
+    opts.sort((a,b)=>b.eff-a.eff);
+    const q=rng();
+    let c;
+    if(q<0.50) c = opts[0];
+    else if(q<0.85) c = opts[Math.min(opts.length-1, 1+((rng()*2)|0))];
+    else c = opts.slice().sort((a,b)=>b.player.rating-a.player.rating)[0];  // chases the name
+    xi[c.slot]=c.player; taken.add(c.player.name);
+  }
+  return xi;
+}
+/* A plausible XI for a rival state, drawn from that state's own players across
+   every decade, aimed at a target strength. Built for every side in the season
+   so that every innings on every scorecard has real names on it instead of
+   'Victoria'. Cosmetic only: the match model reads BAT, ATTACK, SPINE and
+   shape, never the XI. */
+function rivalXI(stateId, targetS, rng){
+  const pool = DECADES.flatMap(d=>POOL_INDEX.get(stateId+'|'+d)||[]);
+  const xi=new Array(11).fill(null), taken=new Set();
+  for(const si of PRIORITY){
+    const opts = pool.filter(p=>!taken.has(p.name) && eligible(p,si));
+    if(!opts.length) continue;
+    opts.sort((a,b)=>Math.abs(a.rating-targetS)-Math.abs(b.rating-targetS));
+    const c = opts[(rng()*Math.min(4,opts.length))|0];
+    xi[si]=c; taken.add(c.name);
+  }
+  return xi;
+}
+
+if(typeof module!=='undefined' && module.exports){
+  module.exports = {PLAYERS, STATES, DECADES, GROUNDS, ROLE_LABEL, SLOTS, PRIORITY, POOL_INDEX,
+    eligible, fitsAll, fit, slotRating, scoreXI, balanceOf, attackShape, clamp,
+    PITCHES, VENUE_PITCH, OVERS_PER_DAY, DIFF, MODEL, RIVAL_BANDS, WEATHER,
+    RAIN_DECISIVE, rngFrom, drawPitch, drawWeather,
+    teamFromXI, rivalTeam, rivalXI, attackPower, batPower, oversToBowlOut,
+    chaseCeiling, simInnings, simMatch, runSeason, cellOptions, realisticDraft};
+}
+</script>
+
+<script>
+"use strict";
+/* ============================================================
+   GAME STATE + UI   (everything below here touches the DOM)
+   ============================================================ */
+function pick(arr){ return arr[(Math.random()*arr.length)|0]; }
+const G = {
+  round:0, xi:new Array(11).fill(null), taken:new Set(),
+  respinsUsed:0, stateUsed:false, eraUsed:false,
+  pool:null, curState:null, curEra:null,
+  selected:null, moving:null, spun:false, info:'classic', reroll:'both'
+};
+const $ = id=>document.getElementById(id);
+
+/* ---- the two split-respin icons ----
+   Inline SVG rather than emoji: a map pin and a calendar render the same on
+   every platform, take the crimson the rest of the control is drawn in, and sit
+   on the text baseline instead of floating above it. Currency-free, so nothing
+   here reaches off the page for an asset. */
+const ICON = {
+  pin:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" '+
+      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+
+      '<path d="M8 14.5s5-4.6 5-8a5 5 0 0 0-10 0c0 3.4 5 8 5 8Z"/>'+
+      '<circle cx="8" cy="6.3" r="1.9"/></svg>',
+  cal:'<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" '+
+      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+
+      '<rect x="2.2" y="3.4" width="11.6" height="10.4" rx="1.6"/>'+
+      '<path d="M2.2 6.9h11.6M5.6 1.9v2.6M10.4 1.9v2.6"/></svg>',
+};
+
+function resetGame(){
+  spinSeq++; clearInterval(spinTimer); // invalidate any in-flight spin
+  clearReveal();                       // and any results reveal still landing
+  Object.assign(G,{round:0,xi:new Array(11).fill(null),taken:new Set(),
+    respinsUsed:0,stateUsed:false,eraUsed:false,pool:null,curState:null,curEra:null,
+    selected:null,moving:null,spun:false});
+  $('poolWrap').style.display='none';
+  $('bars').style.display='none';
+  setReel('state','—','spin to reveal',false);
+  setReel('era','—','spin to reveal',false);
+  $('btnSpin').disabled=false; $('btnSpin').textContent='SPIN';
+  $('season').classList.remove('show');
+  $('offer').classList.remove('show');
+  $('playout').classList.remove('show');
+  closeScorecard();
+  $('poFoot').hidden=true;
+  clearPo();
+  stopConfetti(); confettiUsed.clear();   // a new season has nothing to celebrate yet
+  document.body.classList.remove('results-open');
+  $('app').style.display='';
+  renderRespins(); renderRound(); renderXI(); updatePanel();
+}
+
+function setReel(which,val,note,spinning){
+  const cap = which==='state'?'State':'Era';
+  $('reel'+cap).classList.toggle('spinning',!!spinning);
+  $('reel'+cap+'V').innerHTML=val;
+  $('reel'+cap+'N').textContent=note;
+}
+function renderRound(){
+  $('roundNum').textContent=Math.min(G.round+1,11);
+  const need = nextNeeds();
+  $('roundTarget').textContent = G.round>=11 ? 'XI complete' :
+     need ? ('most needed: '+need) : 'building your XI';
+}
+function nextNeeds(){
+  for(const si of PRIORITY){ if(!G.xi[si]) return SLOTS[si].name+(SLOTS[si].spine?' (spine)':''); }
+  return null;
+}
+/* Respins are a WHOLE-DRAFT allowance, not a per-round one. v4 reset the counter
+   every round, which made them effectively unlimited and quietly made the game
+   much easier than the difficulty curve assumed. Spend them when a cell is
+   genuinely bad, because there are no more coming.
+
+   Two ways to hold that allowance, chosen on the front page:
+
+     'both'  — the v5 behaviour. Two respins (one in Expert), each rerolling the
+               state and the era together.
+     'split' — one respin for the state and one for the era, and each keeps the
+               other reel exactly where it is.
+
+   Split is deliberately not more generous for being two buttons: a half reroll
+   is strictly weaker than a whole one, because you carry the reel you did not
+   spend on into the new cell. Two halves land at roughly the value of the two
+   wholes in 'both', which is why the difficulty dial (DIFF.rival, solved offline
+   against the realistic drafter's two generic respins) is left alone. */
+function respinBudget(){ return G.info==='expert' ? 1 : 2; }
+function respinsLeft(){ return Math.max(0, respinBudget()-G.respinsUsed); }
+function splitLeft(){ return (G.stateUsed?0:1) + (G.eraUsed?0:1); }
+/* The count, and nothing else. The mode select screen has already said respins
+   are a whole-draft allowance, so repeating it on every round is noise. */
+function renderRespins(){
+  const split = G.reroll==='split';
+  const live = G.spun && G.round<11;
+  $('rsAll').hidden = split;
+  $('rsSplit').hidden = !split;
+  if(split){
+    const st=!G.stateUsed, er=!G.eraUsed, left=splitLeft();
+    $('rsState').innerHTML = `<span class="ri">${ICON.pin}</span>${st?'STATE':'STATE USED'}`;
+    $('rsEra').innerHTML   = `<span class="ri">${ICON.cal}</span>${er?'ERA':'ERA USED'}`;
+    $('rsState').disabled = !live || !st;
+    $('rsEra').disabled   = !live || !er;
+    $('rsState').classList.toggle('spent', !st);
+    $('rsEra').classList.toggle('spent', !er);
+    $('respinsLeft').textContent = G.round>=11 ? 'XI complete' :
+      left===0 ? 'No respins left' :
+      left===2 ? 'One state respin, one era respin' :
+      st ? 'State respin left' : 'Era respin left';
+    $('respinsLeft').classList.toggle('spent', left===0);
+    return;
+  }
+  const left=respinsLeft();
+  $('respinsLeft').textContent = G.round>=11 ? 'XI complete' :
+    left===0 ? 'No respins left' : `↻ ${left} respin${left===1?'':'s'}`;
+  $('respinsLeft').classList.toggle('spent', left===0);
+  $('rsAll').disabled = !live || left===0;
+  $('rsAll').textContent = left===0 ? '↻ NO RESPINS LEFT' : `↻ RESPIN (${left})`;
+}
+
+/* ---- spin ---- */
+/* Time-based landing + a sequence token: background-tab timer throttling can
+   stretch the interval, and a stale spin must never land over a newer one. */
+let spinTimer=null, spinSeq=0;
+/* Draws a value the reel is not already showing. A single-use half respin that
+   lands back on the state you just spent it to get away from reads as a bug
+   however honest the dice were, so a partial reroll always moves. The guard is
+   there because a one-item list has nowhere to move to. */
+function pickOther(arr, cur, key){
+  let v=pick(arr), guard=0;
+  while(key(v)===cur && guard++<50) v=pick(arr);
+  return v;
+}
+/* `which` is 'both', 'state' or 'era'. A partial spin animates only its own reel
+   and carries the other one through untouched. */
+function spinReels(which){
+  if(G.round>=11) return;
+  which = which || 'both';
+  const doState = which!=='era', doEra = which!=='state';
+  $('btnSpin').disabled=true;
+  $('rsAll').disabled=true; $('rsState').disabled=true; $('rsEra').disabled=true;
+  $('poolWrap').style.display='none'; G.selected=null;
+  const seq=++spinSeq, t0=performance.now();
+  clearInterval(spinTimer);
+  if(doState) setReel('state','',' ',true);
+  if(doEra)   setReel('era','',' ',true);
+  spinTimer=setInterval(()=>{
+    if(seq!==spinSeq){ return; } // superseded by a newer spin or a reset
+    if(doState) $('reelStateV').textContent=pick(STATES).nick;
+    if(doEra)   $('reelEraV').textContent=pick(DECADES);
+    if(performance.now()-t0>820){
+      clearInterval(spinTimer);
+      /* A whole spin is free to land anywhere; a half spin must move its reel. */
+      const st = !doState ? G.curState
+               : which==='state' ? pickOther(STATES, G.curState, s=>s.id).id
+               : pick(STATES).id;
+      const dec = !doEra ? G.curEra
+                : which==='era' ? pickOther(DECADES, G.curEra, d=>d)
+                : pick(DECADES);
+      landSpin(st, dec);
+    }
+  },55);
+}
+function landSpin(st,dec){
+  G.curState=st; G.curEra=dec; G.spun=true;
+  const s=STATES.find(x=>x.id===st);
+  setReel('state',s.nick,s.name,false);
+  setReel('era',dec,'era',false);
+  G.pool = (POOL_INDEX.get(st+'|'+dec)||[]).filter(p=>!G.taken.has(p.name));
+  renderPool();
+  $('btnSpin').disabled=true; // must draft before next spin
+  renderRespins();
+}
+function roleText(p){
+  return p.roles.slice(0,2).map(r=>ROLE_LABEL[r]||r).join(' · ');
+}
+function playerCard(p, blocked){
+  const el=document.createElement('div');
+  el.className='pl'+(blocked?' off':'');
+  const ovr = G.info==='expert' ? '' : `<div class="ovr">${p.rating}</div>`;
+  el.innerHTML=`<div class="row"><div class="nm">${p.name}</div>${ovr}</div><div class="rl">${roleText(p)}</div>`;
+  if(!blocked) el.onclick=()=>selectPlayer(p);
+  return el;
+}
+function renderPool(){
+  $('poolWrap').style.display='block';
+  $('poolTitle').textContent = STATES.find(s=>s.id===G.curState).name+' · '+G.curEra;
+  const wrap=$('pool'); wrap.innerHTML='';
+  /* Blocked now means "no legal arrangement of the XI has room for him",
+     not merely "no eligible slot is empty" — players can be shuffled. */
+  const usable=[], blocked=[];
+  for(const p of G.pool){
+    (canJoin(p) ? usable : blocked).push(p);
+  }
+  usable.sort((a,b)=>b.rating-a.rating);
+  blocked.sort((a,b)=>b.rating-a.rating);
+  $('poolCount').textContent = usable.length+' available'+(blocked.length?` · ${blocked.length} greyed (slots filled)`:'');
+  /* A dead cell is the machine's fault, not yours: it rerolls free and does
+     not touch your two respins. Only a cell you could have used but didn't
+     like is worth spending one on. */
+  if(usable.length===0){
+    const d=document.createElement('div');
+    d.className='empty'; d.style.gridColumn='1/-1';
+    d.innerHTML='<b>Dead cell.</b> Nobody here fits a slot you still have open.<br>'+
+      'That one is on the machine — spin again, free, and your respins stay untouched.'+
+      '<div style="margin-top:9px"><button class="btn primary" id="btnBust" style="flex:none">Spin again (free)</button></div>';
+    wrap.appendChild(d);
+    $('btnBust').onclick=()=>{ G.spun=false; spinReels(); };
+  }
+  for(const p of usable) wrap.appendChild(playerCard(p,false));
+  for(const p of blocked) wrap.appendChild(playerCard(p,true));
+}
+function selectPlayer(p){
+  if(!canJoin(p)){ toast('No room for '+p.name+' — every slot he fits is spoken for'); return; }
+  G.selected=p; G.moving=null;
+  renderXI();
+  toast('Now pick a slot for '+p.name);
+}
+function placeInSlot(si){
+  if(!G.selected) return;
+  if(!seatAt(G.selected, si)){ toast(G.selected.name+" can't go there"); return; }
+  G.taken.add(G.selected.name);
+  G.selected=null; G.round++; G.spun=false;
+  afterDraft();
+}
+/* ---- moving a player who's already on the board ----
+   Tap him, then tap a destination. Empty slot relocates, filled slot swaps,
+   and an illegal move is refused with the reason. */
+function pickUp(si){
+  if(!G.xi[si]) return;
+  G.selected=null;
+  G.moving = (G.moving===si) ? null : si;
+  renderXI(); updatePanel();
+}
+function dropOn(si){
+  const from=G.moving;
+  if(from===null || from===si){ G.moving=null; renderXI(); updatePanel(); return; }
+  const mover=G.xi[from], sitting=G.xi[si];
+  if(!eligible(mover,si)){
+    toast(mover.name+" can't play at "+SLOTS[si].name.toLowerCase());
+    return;
+  }
+  if(sitting && !eligible(sitting,from)){
+    toast("Can't swap — "+sitting.name+" can't play at "+SLOTS[from].name.toLowerCase());
+    return;
+  }
+  G.xi[si]=mover; G.xi[from]=sitting||null;
+  G.moving=null;
+  toast(sitting ? mover.name+' and '+sitting.name+' swapped'
+                : mover.name+' moved to '+SLOTS[si].name);
+  renderXI(); updatePanel();
+}
+function afterDraft(){
+  $('poolWrap').style.display='none';
+  G.moving=null;     // respinsUsed deliberately survives the round — see renderRespins
+  $('btnSpin').disabled = G.round>=11;
+  if(G.round>=11){ $('btnSpin').textContent='XI COMPLETE'; }
+  renderRound(); renderRespins(); renderXI(); updatePanel();
+}
+
+/* ---- XI panel ---- */
+function renderXI(){
+  const box=$('slots'); box.innerHTML='';
+  const reach = G.selected ? reachableSlots(G.selected) : [];
+  SLOTS.forEach((s,i)=>{
+    const p=G.xi[i];
+    const canPlace = G.selected && reach.includes(i);
+    const isMoving = G.moving===i;
+    const canDrop  = G.moving!==null && !isMoving &&
+      eligible(G.xi[G.moving],i) && (!p || eligible(p,G.moving));
+    const el=document.createElement('div');
+    el.className='slot'+(s.spine?' spine':'')+(canPlace?' eligible':'')
+      +(canPlace&&p?' shuffle':'')+(isMoving?' picked':'')+(canDrop?' dropok':'')
+      +(p&&G.moving===null&&!G.selected?' movable':'');
+    const hint = canPlace&&p ? ' <span class="sw">shuffle</span>'
+               : canDrop&&p ? ' <span class="sw">swap</span>' : '';
+    el.innerHTML=`<div class="num">${s.n}</div>
+      <div class="info"><div class="role">${s.name}${s.spine?' · spine':''}${hint}</div>
+      <div class="name ${p?'':'blank'}">${p?p.name:(canPlace||canDrop?'— put him here':'—')}</div></div>`;
+    if(canDrop) el.onclick=()=>dropOn(i);
+    else if(canPlace) el.onclick=()=>placeInSlot(i);
+    else if(p && !G.selected) el.onclick=()=>pickUp(i);
+    box.appendChild(el);
+  });
+  renderFlags();
+  const sc=scoreXI(G.xi);
+  if(sc.filled>0){ renderBars(sc); }
+}
+function renderFlags(){
+  const f=$('flags'); f.innerHTML='';
+  const msgs=[];
+  if(!G.xi[6]) msgs.push(['warn','No keeper — byes and drops cost seasons']);
+  const bowlCount=[8,9,10].filter(i=>G.xi[i]).length;
+  const spinners=[7,9,10].filter(i=>G.xi[i] && G.xi[i].roles[0]==='spin').length;
+  if(bowlCount===3 && G.xi[7]) msgs.push(['ok', spinners>=2
+    ? 'Two spinners — dry decks will die on their knees'
+    : '20-wicket engine looks complete']);
+  if(G.xi[5] && G.xi[5].roles[0]==='ar') msgs.push(['ok','Genuine all-rounder at 6 — good balance']);
+  if(msgs.length===0 && scoreXI(G.xi).filled<11) msgs.push(['ok','On track — keep the spine strong']);
+  msgs.slice(0,3).forEach(([c,t])=>{
+    const d=document.createElement('div'); d.className='flag'+(c==='ok'?' ok':'');
+    d.innerHTML=(c==='ok'?'&#10003; ':'&#9888; ')+t; f.appendChild(d);
+  });
+}
+function renderBars(sc){
+  $('bars').style.display='block';
+  const rows=[['BAT',sc.BAT,'#7ea6ff'],['ATTACK',sc.ATTACK,'#ff8a6a'],['SPINE',sc.SPINE,'var(--gold)'],['BALANCE',sc.BALANCE,'#8fd6a6']];
+  $('bars').innerHTML=rows.map(([l,v,c])=>
+    `<div class="bar"><div class="bl"><span>${l}</span><span>${Math.round(v)}</span></div>
+     <div class="track"><div class="fill" style="width:${Math.round(v)}%;background:${c}"></div></div></div>`).join('');
+}
+function updatePanel(){
+  const filled=G.xi.filter(Boolean).length;
+  $('btnSeason').disabled = !(G.round>=11);
+  $('xiSub').textContent =
+    G.moving!==null ? `Moving ${G.xi[G.moving].name} — tap where he should go.` :
+    G.round>=11 ? 'XI complete. Move anyone you like, then take them into the season.' :
+    `${filled}/11 drafted. Pick a player, then a slot. Tap a drafted name to move him.`;
+}
+
+/* ---- respins ----
+   One control in 'both' mode, two in 'split'. Each spends from its own budget and
+   nothing else, so a state respin can never quietly eat the era one. */
+function respinAll(){
+  if(G.reroll!=='both' || !G.spun || respinsLeft()===0 || G.round>=11) return;
+  G.respinsUsed++;
+  renderRespins(); spinReels('both');
+}
+function respinState(){
+  if(G.reroll!=='split' || !G.spun || G.stateUsed || G.round>=11) return;
+  G.stateUsed=true;
+  renderRespins(); spinReels('state');
+}
+function respinEra(){
+  if(G.reroll!=='split' || !G.spun || G.eraUsed || G.round>=11) return;
+  G.eraUsed=true;
+  renderRespins(); spinReels('era');
+}
+
+/* ============================================================
+   SEASON — game-by-game scroll reveal
+   ============================================================ */
+/* Tiers now read the ladder as well as the record, because you can put a good
+   season together and still watch the final from home. */
+function tierFor(R){
+  if(R.perfect) return ['⭐','The Invincibles','Ten from ten and the final. Almost nobody gets here.'];
+  if(R.shieldWon && R.W===10) return ['🏆','Shield Champion','Ten from ten, and then the final would not fall. The one that hurts.'];
+  if(R.shieldWon) return ['🏆','Shield Champion','Won the Shield. Title winners, but not perfect.'];
+  if(R.madeFinal) return ['🏏','Finalist','Made the final and lost it. So close you could read the engraving.'];
+  if(R.myPos<=4) return ['🛡️','Mid-Table',`Finished ${ord(R.myPos)}. Never quite in the two.`];
+  return ['🥄','Wooden Spoon',`Finished ${ord(R.myPos)}. Long summer.`];
+}
+function ord(n){ return n+(['th','st','nd','rd'][(n%100-20)%10]||['th','st','nd','rd'][n%100]||'th'); }
+/* The verdict now points at what the season actually did to you, not at a
+   guess from the ratings alone. Draws and losses have different causes and
+   the model separates them, so the line should too. */
+function carryAndWeak(sc,xi,R){
+  let best=null,worst=null;
+  xi.forEach((p,i)=>{ if(!p) return;
+    const eff=slotRating(p,i);
+    if(!best||eff>best.eff) best={p,eff,i};
+    if(!worst||eff<worst.eff) worst={p,eff,i};
+  });
+  const noSpinner = !xi[7] || xi[7].roles[0]!=='spin';
+  let weakLine;
+  if(R && R.D>=3 && R.L<=1)
+    weakLine = noSpinner
+      ? 'no frontline spinner, so the flat decks and the fourth days just died on you — that is where the draws came from'
+      : 'the attack could not take twenty wickets inside the overs, and the draws piled up';
+  else if(R && R.L>=3 && sc.BAT<sc.ATTACK-4)
+    weakLine='the batting kept folding early and handed sides the time to beat you';
+  else if(R && R.L>=3)
+    weakLine='the spine gave way ('+SLOTS[worst.i].name+') and good attacks came through twice a match';
+  else if(sc.ATTACK<58) weakLine='the attack is too flat to force results — draws will keep piling up';
+  else if(sc.SPINE<58) weakLine='a thin spine ('+SLOTS[worst.i].name+') caps the whole side';
+  else if(sc.BAT<58) weakLine='the batting cannot post big enough first-innings totals';
+  else weakLine=(worst?worst.p.name+' at '+SLOTS[worst.i].name:'the weakest link')+' is where this XI is thinnest';
+  return {best,weakLine};
+}
+/* ---- how a draw gets worded ----
+   The model settles WHY a match was drawn and hands over a key; the prose lives
+   here, the same way dismissal wording does. Rain is called out by name rather
+   than folded into a generic draw, because "drawn, rain affected" is a different
+   afternoon from "drawn, they held on with two wickets left" and a season of
+   draws that all read the same tells you nothing about any of them. */
+const DRAW_NOTE = {
+  rain:      'rain affected',
+  followon:  'the follow-on survived',
+  rearguard: 'they held on',
+  time:      'time ran out',
+};
+function drawLine(m){
+  const k = m.drawReason && DRAW_NOTE[m.drawReason];
+  return 'Match drawn' + (k ? ' &mdash; '+k : '');
+}
+/* Overs lost, for the line under a scorecard heading. Silent on a dry match. */
+function weatherLine(m){
+  if(!m.oversLost) return '';
+  return `${m.oversLost} over${m.oversLost===1?'':'s'} lost to rain`;
+}
+/* Highlights are read off the scorecard, never invented beside it. If a tile
+   says 6/48 then somebody genuinely bowled six for forty-eight in that match. */
+function matchHighlights(m, me){
+  const out=[];
+  for(const {side,inn} of m.inns){
+    if(side===me){
+      if(inn.bats) for(const b of inn.bats){
+        if(b.p && b.runs>=100) out.push({kind:'bat', v:b.runs, txt:`${b.name} ${b.runs}${b.notOut?'*':''}`});
+      }
+    } else if(inn.bowls){
+      for(const b of inn.bowls){
+        if(b.wkts>=5) out.push({kind:'bowl', v:b.wkts*100-b.runs, txt:`${b.name} ${b.wkts}/${b.runs}`});
+      }
+    }
+  }
+  out.sort((a,b)=>b.v-a.v);
+  return out.slice(0,2);
+}
+/* A season's leaders, aggregated from every innings actually played. */
+function seasonAggregate(games, me){
+  const runs={}, wkts={}; let best=null;
+  for(const m of games) for(const {side,inn} of m.inns){
+    if(side===me){
+      if(inn.bats) for(const b of inn.bats) if(b.p) runs[b.name]=(runs[b.name]||0)+b.runs;
+    } else if(inn.bowls){
+      for(const b of inn.bowls){
+        wkts[b.name]=(wkts[b.name]||0)+b.wkts;
+        if(b.wkts>=4 && (!best || b.wkts>best.wkts || (b.wkts===best.wkts && b.runs<best.runs)))
+          best={who:b.name, wkts:b.wkts, runs:b.runs};
+      }
+    }
+  }
+  const top=o=>{ let k=null,v=-1; for(const n in o) if(o[n]>v){v=o[n];k=n;} return k?{n:k,v:Math.round(v)}:null; };
+  return {runs:top(runs), wkts:top(wkts), best};
+}
+/* ---- records broken ----
+   Read off the season that was actually played, never invented beside it, and
+   only shown when the number is genuinely out of the ordinary. Every threshold
+   below was set against the simulated distribution (see sim-test.js and the
+   calibration note in the vault): each one fires in roughly the top 1-7% of
+   seasons, so an ordinary season breaks nothing, a good one breaks one, and a
+   season worth talking about breaks three. Loosen them and "records broken"
+   becomes another way of saying "you played some cricket". */
+const RECORD = {
+  score:300,       // a triple hundred
+  figs:8,          // eight in an innings
+  matchWkts:12,    // twelve in a match
+  runs:1500,       // runs in the season
+  wkts:67,         // wickets in the season
+  total:600,       // a team total
+  stand:300,       // one partnership
+  marginRuns:375,  // won by this far
+  streak:8,        // wins in a row
+  rollout:80,      // bowled them out for less
+  tons:6,          // hundreds by one batter
+};
+function seasonRecords(R){
+  const me=R.me, games=R.myGames.concat(R.final?[R.final]:[]);
+  const runs={}, wkts={}, tons={};
+  let hs=null, figs=null, mfigs=null, total=null, stand=null, rollout=null, marg=0;
+  for(const m of games){
+    const matchW={}, opp=(m.home===me?m.away:m.home);
+    for(const {side,inn} of m.inns){
+      if(side===me){
+        if(!total || inn.runs>total.v) total={v:inn.runs, w:inn.wkts, dec:inn.declared, opp:opp.nick};
+        if(inn.bats) for(const b of inn.bats){
+          if(!b.p) continue;
+          runs[b.name]=(runs[b.name]||0)+b.runs;
+          if(b.runs>=100) tons[b.name]=(tons[b.name]||0)+1;
+          if(!hs || b.runs>hs.v) hs={n:b.name, v:b.runs, no:b.notOut};
+        }
+        if(inn.stands && inn.bats) for(const s of inn.stands){
+          const a=inn.bats[s.a], b=inn.bats[s.b];
+          if(a && a.p && b && b.p && (!stand || s.runs>stand.v))
+            stand={v:Math.round(s.runs), a:a.name, b:b.name, wkt:s.wkt};
+        }
+      } else {
+        if(inn.wkts===10 && (!rollout || inn.runs<rollout.v)) rollout={v:inn.runs, opp:opp.nick};
+        if(inn.bowls) for(const b of inn.bowls){
+          wkts[b.name]=(wkts[b.name]||0)+b.wkts;
+          matchW[b.name]=(matchW[b.name]||0)+b.wkts;
+          if(!figs || b.wkts>figs.w || (b.wkts===figs.w && b.runs<figs.r)) figs={n:b.name, w:b.wkts, r:b.runs};
+        }
+      }
+    }
+    for(const n in matchW) if(!mfigs || matchW[n]>mfigs.w) mfigs={n, w:matchW[n], opp:opp.nick};
+    if(m.winner===me && m.margin){
+      const byRuns=/^by (\d+) runs$/.exec(m.margin);
+      if(byRuns) marg=Math.max(marg, +byRuns[1]);
+    }
+  }
+  // longest run of outright wins, the final counted as the last game of the year
+  let streak=0, run=0;
+  for(const m of games){ if(m.winner===me){ run++; streak=Math.max(streak,run); } else run=0; }
+  const top=o=>{ let k=null,v=-1; for(const n in o) if(o[n]>v){ v=o[n]; k=n; } return k?{n:k,v:Math.round(v)}:null; };
+  const tr=top(runs), tw=top(wkts), tt=top(tons);
+  const last=n=>n.split(' ').slice(-1)[0];
+
+  const rec=[];
+  if(hs && hs.v>=RECORD.score) rec.push({k:'Highest score', v:`${last(hs.n)} ${hs.v}${hs.no?'*':''}`});
+  if(stand && stand.v>=RECORD.stand) rec.push({k:'Record stand', v:`${last(stand.a)} & ${last(stand.b)} ${stand.v}`});
+  if(rollout && rollout.v<RECORD.rollout) rec.push({k:'Rolled them', v:`${rollout.opp} ${rollout.v} all out`});
+  if(figs && figs.w>=RECORD.figs) rec.push({k:'Best figures', v:`${last(figs.n)} ${figs.w}/${figs.r}`});
+  if(mfigs && mfigs.w>=RECORD.matchWkts) rec.push({k:'Match haul', v:`${last(mfigs.n)} ${mfigs.w} v ${mfigs.opp}`});
+  if(total && total.v>=RECORD.total) rec.push({k:'Highest total', v:`${total.v}${total.w<10?'/'+total.w:''}${total.dec?' dec':''} v ${total.opp}`});
+  if(marg>=RECORD.marginRuns) rec.push({k:'Biggest win', v:`by ${marg} runs`});
+  if(tr && tr.v>=RECORD.runs) rec.push({k:'Runs in a season', v:`${last(tr.n)} ${tr.v}`});
+  if(tw && tw.v>=RECORD.wkts) rec.push({k:'Wickets in a season', v:`${last(tw.n)} ${tw.v}`});
+  if(tt && tt.v>=RECORD.tons) rec.push({k:'Hundreds', v:`${last(tt.n)} ${tt.v}`});
+  if(streak>=RECORD.streak) rec.push({k:'Won in a row', v:`${streak} straight`});
+  return rec.slice(0,4);
+}
+/* ============================================================
+   THE FINAL, PLAYED OUT
+   Offered only at 10-0-0, and only ever a different VIEW of a match that has
+   already been simulated. The season - final included - is resolved in full
+   before this screen is even offered, and sim-test.js asserts that rendering a
+   match at scorecard detail returns a bit-identical result. Playing it out
+   cannot rescue a final you were going to lose, and that is the point: a man
+   who goes ten from ten and then draws the final has a better story than one
+   handed a coronation.
+   ============================================================ */
+const DISMISSALS = ['c †KEEPER b BOWLER','b BOWLER','lbw b BOWLER','c FIELDER b BOWLER','c & b BOWLER'];
+/* Deterministic, so the same match always reads the same way and no random
+   draw is taken outside the sim. */
+function dismissalOf(b, inn, fieldSide){
+  if(b.notOut) return 'not out';
+  const bowls=inn.bowls;
+  const bowler = (bowls && b.byIdx!=null && bowls[b.byIdx]) ? bowls[b.byIdx].name : null;
+  if(!bowler) return 'out';
+  const xi = fieldSide.xi||[];
+  const nameAt = i => (xi[i] ? xi[i].name : 'the keeper');
+  let t = DISMISSALS[(b.slot*7 + (b.byIdx||0)*3 + inn.wkts) % DISMISSALS.length];
+  return t.replace('BOWLER', bowler)
+          .replace('KEEPER', xi[6]?xi[6].name.split(' ').slice(-1)[0]:'the keeper')
+          .replace('FIELDER', nameAt((b.slot*5+3)%11).split(' ').slice(-1)[0]);
+}
+function topBats(inn, fieldSide, n){
+  if(!inn.bats) return [];
+  return inn.bats.filter(b=>b.p && (b.runs>0||b.out)).sort((a,b)=>b.runs-a.runs).slice(0,n)
+    .map(b=>({name:b.name, runs:b.runs, notOut:b.notOut, how:dismissalOf(b,inn,fieldSide)}));
+}
+function keyBowlers(inn, n){
+  if(!inn.bowls) return [];
+  return inn.bowls.slice().sort((a,b)=>b.wkts-a.wkts || a.runs-b.runs).slice(0,n)
+    .filter(b=>b.wkts>0).map(b=>({name:b.name, fig:`${b.wkts}/${b.runs}`, overs:b.overs}));
+}
+/* The turning point, read off the partnerships that actually happened. */
+function turningPoint(inn, side){
+  if(!inn.stands || !inn.stands.length) return null;
+  const best = inn.stands.reduce((a,b)=>b.runs>a.runs?b:a);
+  // worst run of three consecutive wickets
+  let worst=null;
+  for(let i=0;i+2<inn.stands.length;i++){
+    const runs=inn.stands[i].runs+inn.stands[i+1].runs+inn.stands[i+2].runs;
+    if(!worst||runs<worst.runs) worst={runs, from:inn.stands[i].wkt};
+  }
+  const nm=i=>inn.bats&&inn.bats[i]&&inn.bats[i].p?inn.bats[i].name:null;
+  if(worst && worst.runs<=45 && inn.wkts>=8)
+    return `${side.nick} lost 4 for ${worst.runs} either side of the ${ordWkt(worst.from)}.`;
+  if(best.runs>=110 && nm(best.a) && nm(best.b))
+    return `${nm(best.a)} and ${nm(best.b)} put on ${best.runs} for the ${ordWkt(best.wkt)} — the stand the innings was built on.`;
+  if(best.runs>=70 && nm(best.a) && nm(best.b))
+    return `${nm(best.a)} and ${nm(best.b)} added ${best.runs} for the ${ordWkt(best.wkt)}.`;
+  return null;
+}
+function ordWkt(n){ return ord(n)+' wicket'; }
+function inningsBeat(x, i, me, other, extra){
+  const inn=x.inn, batting=x.side, fielding=(batting===me?other:me);
+  const tops=topBats(inn, fielding, 3), bows=keyBowlers(inn, 2);
+  const dec = inn.end==='declared' ? ' dec' : '';
+  const tp = turningPoint(inn, batting);
+  return {
+    cls:'',
+    head:`${ord(i+1)} innings · ${batting.name}`,
+    score:`${inn.runs}${inn.wkts<10?'/'+inn.wkts:''}${dec} <span class="ov">from ${inn.overs} overs</span>`,
+    line:[extra||'', tp||''].filter(Boolean).join(' '),
+    card:tops.map(b=>`<div class="r"><span class="who">${b.name}</span>`+
+        `<span class="how">${b.how}</span><b>${b.runs}${b.notOut?'*':''}</b></div>`).join('')
+      + (bows.length?`<div class="r" style="margin-top:5px;border-top:1px solid var(--line);padding-top:5px">`+
+         `<span class="who" style="color:var(--muted)">${bows.map(b=>b.name+' '+b.fig).join(' · ')}</span></div>`:''),
+  };
+}
+function buildFinalBeats(R){
+  const m=R.final, me=R.me, other=(m.home===me?m.away:m.home);
+  const P=PITCHES[m.pitch], beats=[];
+  const homeName = m.home.name, tossNote = m.battedFirst===m.home ? 'batted' : 'bowled';
+
+  beats.push({cls:'pitch', head:'The final · '+GROUNDS[m.venue],
+    score:`${m.home.name} v ${m.away.name} <span class="ov">five days</span>`,
+    line:`${me===m.home?'You host it — first on the ladder.':'Away, and they host it — you finished second.'}`});
+  /* The forecast belongs before the first ball, not in the epilogue. A final that
+     loses a day and a half to weather should have said so while there was still a
+     match to lose it from. */
+  const wxLine = !m.oversLost ? ''
+    : m.weather==='washout' ? ` The forecast is filthy, and ${m.oversLost} overs will go with it.`
+    : m.weather==='day' ? ` There is weather about — ${m.oversLost} overs will be lost to it.`
+    : ` A shower or two is forecast; ${m.oversLost} overs will go.`;
+  beats.push({cls:m.pitch==='turn'?'turn':'pitch', head:'Pitch report and toss',
+    score:P.name, line:`It is ${P.blurb}. ${m.battedFirst.name} won the toss and ${tossNote} first.`+wxLine});
+
+  const extras=[];
+  extras[0]='';
+  extras[1]=(()=>{ const l=m.inns[0].inn.runs-m.inns[1].inn.runs;
+    return l>0?`They finish ${l} behind.`:`They finish ${-l} in front.`; })();
+  extras[2]=m.inns.length>2 && m.inns[2].side===m.inns[1].side ? 'Following on.' : '';
+  m.inns.forEach((x,i)=>{ if(i<3) beats.push(inningsBeat(x,i,me,other,extras[i])); });
+
+  // the fourth innings gets the tension treatment
+  const last=m.inns[m.inns.length-1];
+  if(m.inns.length>3){
+    const inn=last.inn, chasing=last.side;
+    const target=inn.target;
+    if(target!=null){
+      beats.push({cls:'chase', head:'The last innings',
+        score:`${chasing.name} need ${target}`,
+        line:`${Math.floor(inn.oversAvail)} overs left in the match. `+
+             (chasing===me?'This is yours to win.':'Keep them out and it is yours.')});
+    }
+    beats.push(inningsBeat(last, m.inns.length-1, me, other, ''));
+    if(target!=null && !m.drawn && inn.wkts===10 && inn.runs<target)
+      beats.push({cls:'chase', head:'How it ended',
+        score:`${target-1-inn.runs} runs short`,
+        line:`All ten down with ${Math.max(0,Math.round(inn.oversAvail-inn.overs))} overs still on the clock.`});
+    else if(m.drawn)
+      beats.push({cls:'chase', head:'How it ended',
+        score:`${inn.wkts} down, ${target!=null?Math.max(0,target-inn.runs)+' still needed':'holding on'}`,
+        line:(m.rainAffected
+                ? `Rain had already taken ${m.oversLost} overs, and the clock took the rest. `
+                : 'The clock beat everybody. ')+
+             `${Math.max(0,Math.round(inn.oversAvail-inn.overs))} overs unbowled.`});
+  }
+
+  /* The verdict reads the record off R.record, so the number on this card and the
+     number in the season header are the same number. v5 hardcoded 10-0-1 here. */
+  const rec=R.record, recTxt=`${rec.W}&#8209;${rec.D}&#8209;${rec.L}`;
+  const won = !m.drawn && m.winner===me;
+  beats.push(R.perfect
+    ? {cls:'verdict', head:'', ic:'⭐', t:'The Invincibles',
+       s:`Eleven from eleven, ${recTxt}. ${m.margin ? 'Won the final '+m.margin+'.' : ''} Take the screenshot.`}
+    : m.drawn
+      ? {cls:'verdict drew', head:'', ic:'🏆', t:recTxt,
+         s:`Ten from ten, and the final would not fall. ${R.finalNote?'It was '+R.finalNote+'.':''} The one that hurts.`}
+      : won
+        ? {cls:'verdict', head:'', ic:'🏆', t:'Shield Champion',
+           s:`Won the final ${m.margin}, and finished ${recTxt}. A draw in the rounds is what cost the perfect season.`}
+        : {cls:'verdict lost', head:'', ic:'💔', t:recTxt,
+           s:`Ten from ten, then beaten ${m.margin} in the one that counted.`});
+  return beats;
+}
+function renderDetailedFinal(R){
+  const beats=buildFinalBeats(R);
+  $('poBody').innerHTML =
+    `<h1>The Sheffield Shield Final</h1>`+
+    `<div class="whereis">${R.myState.name} arrive undefeated at 10&#8209;0&#8209;0 &mdash; ten wins, no losses, no draws. One match left.</div>`+
+    beats.map(b=> b.ic
+      ? `<div class="beat ${b.cls}"><div class="ic">${b.ic}</div><div class="t">${b.t}</div><div class="s">${b.s}</div></div>`
+      : `<div class="beat ${b.cls}">${b.head?`<div class="bh">${b.head}</div>`:''}`+
+        `<div class="score">${b.score}</div>`+
+        (b.line?`<div class="line">${b.line}</div>`:'')+
+        (b.card?`<div class="card">${b.card}</div>`:'')+
+        `</div>`).join('');
+  return beats.length;
+}
+let poTimers=[], poSeq=0;
+function clearPo(){ poSeq++; poTimers.forEach(clearTimeout); poTimers=[]; }
+function revealFinalBeats(n){
+  clearPo();
+  const seq=poSeq, els=[...document.querySelectorAll('#poBody .beat')];
+  const reduce=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  $('poFoot').hidden=false; $('btnPoDone').hidden=true; $('btnPoSkip').hidden=false;
+  const done=()=>{ $('btnPoSkip').hidden=true; $('btnPoDone').hidden=false; celebrateIfWon('final'); };
+  if(reduce){ els.forEach(e=>e.classList.add('in')); done(); return; }
+  els.forEach((el,i)=>{
+    poTimers.push(setTimeout(()=>{
+      if(seq!==poSeq) return;
+      el.classList.add('in');
+      el.scrollIntoView({behavior:'smooth', block:'center'});
+      if(i===els.length-1) done();
+    }, 320+i*1450));
+  });
+}
+function showFinalNow(){
+  clearPo();
+  document.querySelectorAll('#poBody .beat').forEach(e=>e.classList.add('in'));
+  $('btnPoSkip').hidden=true; $('btnPoDone').hidden=false;
+  window.scrollTo(0,document.body.scrollHeight);
+  celebrateIfWon('final');
+}
+/* ============================================================
+   THE SCORECARD  (any match, opened from its tile)
+   Nothing here is generated on open. runSeason is called with detail:true, so
+   every one of your matches already carries a full card for every innings and
+   this is only a different VIEW of numbers that were settled the moment the
+   season was simulated.
+
+   Every side in the season carries a named XI (see the naming pass in
+   runSeason), so both batting cards and both bowling cards are on every
+   innings. If a state's pool is too thin to fill a slot the card drops that
+   row rather than printing a blank one, and an innings that was never played
+   still gets a card saying so, so a scorecard is never short of four.
+   ============================================================ */
+/* The model carries overs as a decimal because it does arithmetic on them. A
+   scorecard reads them in overs and balls, where 13.6 is not a thing. */
+function ovStr(o){
+  const full=Math.floor(o+1e-9);
+  return full+'.'+Math.min(5, Math.round((o-full)*6));
+}
+function innScore(inn){
+  return `${inn.runs}${inn.wkts<10?'/'+inn.wkts:''}${inn.declared?' dec':''}`;
+}
+/* Who actually got to the middle: the fallen, plus the two left there. */
+function battedCount(inn){ return inn.bats ? Math.min(11, inn.wkts+2) : 0; }
+function battingTable(inn, fieldSide){
+  const n=battedCount(inn);
+  if(!n || !inn.bats) return '';
+  const rows=[];
+  for(let i=0;i<n;i++){
+    const b=inn.bats[i];
+    if(!b || !b.p) continue;              // a slot the state's pool could not fill
+    rows.push(`<tr class="${b.notOut?'no':''}">`+
+      `<td class="nm">${b.name}</td>`+
+      `<td class="how">${dismissalOf(b, inn, fieldSide)}</td>`+
+      `<td class="r">${b.runs}${b.notOut?'*':''}</td></tr>`);
+  }
+  if(!rows.length) return '';
+  const dnb=inn.bats.slice(n).filter(b=>b.p).map(b=>b.name);
+  return `<div class="scwrap"><table class="sctab">`+
+    `<tr><th>Batting</th><th></th><th>R</th></tr>${rows.join('')}</table></div>`+
+    (dnb.length?`<div class="scnote">Did not bat: ${dnb.join(', ')}</div>`:'');
+}
+function bowlingTable(inn){
+  if(!inn.bowls || !inn.bowls.length) return '';
+  const rows=inn.bowls.map(b=>`<tr>`+
+    `<td class="nm">${b.name}</td>`+
+    `<td class="n">${ovStr(b.overs)}</td><td class="n">${b.runs}</td><td class="n">${b.wkts}</td></tr>`).join('');
+  return `<div class="scsub">Bowling</div><div class="scwrap"><table class="sctab">`+
+    `<tr><th>Bowler</th><th>O</th><th>R</th><th>W</th></tr>${rows}</table></div>`;
+}
+function scorecardInnings(x, i, me, m){
+  const inn=x.inn, batting=x.side, fielding=(batting===m.home?m.away:m.home);
+  if(inn.empty) return `<div class="scinn"><div class="ih">`+
+    `<div class="t"><span class="no">${ord(i+1)} innings</span>${batting.name}</div>`+
+    `<div class="sc">did not bat</div></div>`+
+    `<div class="scnote">The clock beat them to it.</div></div>`;
+  const bat=battingTable(inn, fielding), bowl=bowlingTable(inn);
+  const tp=turningPoint(inn, batting);
+  const notes=[];
+  if(inn.target!=null) notes.push(`Chasing ${inn.target}.`);
+  if(inn.end==='time') notes.push('Time ran out on the innings.');
+  if(tp) notes.push(tp);
+  if(!bat) notes.push(`No card survives for the ${batting.nick} batting here — the total and the bowling against it are the whole record of this innings.`);
+  return `<div class="scinn"><div class="ih">`+
+    `<div class="t"><span class="no">${ord(i+1)} innings</span>${batting.name}</div>`+
+    `<div class="sc">${innScore(inn)} <span class="ov">${ovStr(inn.overs)} ov</span></div></div>`+
+    bat+bowl+
+    (notes.length?`<div class="scnote">${notes.join(' ')}</div>`:'')+
+    `</div>`;
+}
+/* A match won by an innings, or shut down by the clock, leaves only two or
+   three innings behind. Rendering just those reads as a card with something
+   missing rather than a match that ended early, so the innings that were never
+   played are printed too, with the reason. The side due in next is whichever
+   one did not bat in the innings before it. */
+function unplayedInnings(m, i){
+  const played=m.inns.length;
+  if(!played) return '';
+  const prev=m.inns[played-1].side, other=(prev===m.home?m.away:m.home);
+  const side=((i-played)%2===0) ? other : prev;
+  const why = (m.winner && /an innings/.test(m.margin||''))
+    ? 'Not required. The match was won by an innings.'
+    : m.drawn ? (m.rainAffected
+        ? `Never started. Rain took ${m.oversLost} overs and the rest of the match went with them.`
+        : `Never started. The ${m.days} days ran out first.`)
+              : 'Not required. The match was already won.';
+  return `<div class="scinn"><div class="ih">`+
+    `<div class="t"><span class="no">${ord(i+1)} innings</span>${side.name}</div>`+
+    `<div class="sc">did not bat</div></div>`+
+    `<div class="scnote">${why}</div></div>`;
+}
+let scPrevFocus=null;
+function openScorecard(m, me, label){
+  const opp=(m.home===me?m.away:m.home), home=m.home===me;
+  const res = m.drawn ? {c:'d', t:drawLine(m)}
+            : m.winner===me ? {c:'w', t:'Won '+m.margin}
+            : {c:'l', t:'Lost '+m.margin};
+  const wl=weatherLine(m);
+  $('scHead').innerHTML=
+    `<h2 id="scTitle">${label} · v ${opp.name}${home?'':' (away)'}</h2>`+
+    `<div class="sub">${[GROUNDS[m.venue], m.days+' days', PITCHES[m.pitch].name.toLowerCase(),
+      m.battedFirst.name+' batted first', wl].filter(Boolean).join(' · ')}</div>`+
+    `<div class="res ${res.c}">${res.t}</div>`;
+  const cards=m.inns.map((x,i)=>scorecardInnings(x,i,me,m));
+  for(let i=m.inns.length;i<4;i++) cards.push(unplayedInnings(m,i));
+  $('scBody').innerHTML=cards.join('');
+  scPrevFocus=document.activeElement;
+  $('scm').classList.add('show');
+  $('scBody').scrollTop=0;
+  $('scClose').focus();
+}
+function closeScorecard(){
+  if(!$('scm').classList.contains('show')) return;
+  $('scm').classList.remove('show');
+  if(scPrevFocus && scPrevFocus.focus) scPrevFocus.focus();
+  scPrevFocus=null;
+}
+function openSeasonScreen(R){
+  $('offer').classList.remove('show');
+  $('playout').classList.remove('show');
+  $('poFoot').hidden=true;
+  clearPo();
+  renderSeason(R);
+  $('app').style.display='none';
+  $('season').classList.add('show');
+  document.body.classList.add('results-open');
+  window.scrollTo(0,0);
+  revealResults(R.myGames.length+1);
+}
+function startSeason(){
+  const seed=(Math.random()*4294967296)>>>0;
+  const R=runSeason(G.xi, seed, {detail:true});
+  G.season=R;
+  confettiUsed.clear();
+  /* The offer, and only at ten from ten with a final to play. Everything is
+     already decided by this point - see the note above. */
+  if(R.W===10 && R.L===0 && R.final){
+    /* Name the side and the achievement before offering the choice. Ten from
+       ten is the whole point of the game and the screen that asks how you want
+       to watch the final should say who is walking into it unbeaten. */
+    const opp=(R.final.home===R.me ? R.final.away : R.final.home);
+    $('offerUndef').innerHTML=
+      `${R.myState.name} go into the final undefeated &mdash; ten wins from ten, `+
+      `no losses, no draws &mdash; and meet ${opp.name} at ${GROUNDS[R.final.venue]}.`;
+    $('app').style.display='none';
+    $('offer').classList.add('show');
+    $('btnPlayOut').onclick=()=>{
+      $('offer').classList.remove('show');
+      $('playout').classList.add('show');
+      window.scrollTo(0,0);
+      revealFinalBeats(renderDetailedFinal(R));
+    };
+    $('btnJustTell').onclick=()=>openSeasonScreen(R);
+    $('btnPoSkip').onclick=showFinalNow;
+    $('btnPoDone').onclick=()=>openSeasonScreen(R);
+    return;
+  }
+  openSeasonScreen(R);
+}
+function renderSeason(R){
+  const me=R.me;
+  /* The header record is the whole season, final included — R.record, computed in
+     runSeason. R.W/R.D/R.L are the ten round games only and stay that way,
+     because the ladder and the verdict below are about the rounds. Reading the
+     round figures into the header is what made an 11-0 season display 10-0-0. */
+  const {W,D,L}=R.record;
+  const [icon,tier,note]=tierFor(R);
+  const sc=scoreXI(G.xi);
+  const {best,weakLine}=carryAndWeak(sc,G.xi,R);
+  const lead=seasonAggregate(R.myGames.concat(R.final?[R.final]:[]), me);
+  const tally={};
+  for(const m of R.myGames) for(const h of matchHighlights(m,me)){
+    const nm=h.txt.split(/ \d/)[0]; tally[nm]=(tally[nm]||0)+1;
+  }
+  const xiRows=G.xi.map((p,i)=>
+    `<div class="x${SLOTS[i].spine?' spine':''}${tally[p.name]>=2?' star':''}">`+
+    `<span class="n">${SLOTS[i].n}</span><span class="nm">${p.name}</span>`+
+    (G.info==='expert'?'':`<span class="v">${Math.round(slotRating(p,i))}</span>`)+
+    `</div>`).join('');
+
+  const resOf=m=> m.drawn?'D' : m.winner===me?'W':'L';
+  const cells=R.myGames.map(m=>({m,res:resOf(m)}));
+  if(R.final) cells.push({m:R.final,res:resOf(R.final),final:true});
+  else cells.push({none:true});
+
+  const form=cells.map(c=>c.none
+    ? `<span class="fsq n fin" title="Missed the final">–</span>`
+    : `<span class="fsq ${c.res.toLowerCase()}${c.final?' fin':''}">${c.res}</span>`).join('');
+
+  /* Every played tile opens its own scorecard, so the label carries the hint and
+     the element is a button in the accessibility tree. The missing final is the
+     one tile with nothing behind it — left inert rather than opening an empty
+     card. */
+  const tiles=cells.map((c,i)=>{
+    if(c.none) return `<div class="tile none fin" aria-disabled="true">`+
+      `<div class="g"><span>The final</span><span>—</span></div>`+
+      `<div class="opp">${R.ladder[0].t.name} v ${R.ladder[1].t.name}</div>`+
+      `<div class="r">NO FINAL<span style="font-weight:600;font-size:10.5px;color:var(--muted)"> · you finished ${ord(R.myPos)}</span></div>`+
+      `<div class="hl">Top two only. There is no scorecard to show.</div></div>`;
+    const m=c.m, opp=m.home===me?m.away:m.home, home=m.home===me;
+    const word=c.res==='W'?'WON':c.res==='L'?'LOST':'DRAWN';
+    /* A drawn tile used to say only DRAWN. It now carries the reason, so a season
+       of draws reads as several different matches rather than one repeated. */
+    const sub=m.drawn
+      ? (m.drawReason && DRAW_NOTE[m.drawReason] ? ' &mdash; '+DRAW_NOTE[m.drawReason] : '')
+      : ' '+m.margin;
+    const name=c.final?'The final':'Game '+(i+1);
+    const hls=matchHighlights(m,me);
+    const wl=weatherLine(m);
+    const hl=hls.length?hls.map(h=>h.txt).join(' · ')
+      :[PITCHES[m.pitch].name.toLowerCase(), Math.round(m.oversBowled)+' overs', wl].filter(Boolean).join(' · ');
+    return `<div class="tile ${c.res.toLowerCase()}${c.final?' fin':''}" tabindex="0" role="button"`+
+      ` data-i="${i}" aria-label="${name} v ${opp.name}, ${word}. Open the scorecard.">`+
+      `<div class="g"><span>${name}</span><span>${GROUNDS[m.venue]}</span></div>`+
+      `<div class="opp">v ${opp.name}${home?'':' (a)'}</div>`+
+      `<div class="r">${word}<span style="font-weight:600;font-size:10.5px;color:var(--muted)">${sub}</span></div>`+
+      `<div class="hl">${hl}</div></div>`;
+  }).join('');
+
+  const ladderRows=R.ladder.map((r,i)=>
+    `<div class="lrow${r.t===me?' me':''}${i<2?' top':''}">`+
+    `<span class="pos">${i+1}</span><span class="tm">${r.t.nick}</span>`+
+    `<span class="wl">${r.W}-${r.D}-${r.L}</span><span class="pt">${r.pts.toFixed(1)}</span></div>`).join('');
+
+  const replay = R.perfect ? "Take the screenshot. It does not get better than this." :
+    (R.W===10 && R.madeFinal ? 'Ten from ten, and the final would not fall. Run it back.' :
+     L===0 ? `Unbeaten, and ${D} draw${D>1?'s':''} did it. The Invincibles trap. Run it back.` :
+     'A different spin, a different season. Run it back.');
+
+  const records=seasonRecords(R);
+
+  /* The record sits in the header from the first frame in v5, which gave the
+     season away before a single tile had landed. It is rendered here but held
+     back by CSS and faded in by revealResults() once the last tile is in. */
+  $('season').innerHTML=
+    `<div class="vhead">`+
+      `<h1>Sheffield Shield <span class="no">11&#8209;0</span> · <span style="font-weight:500;color:var(--muted)">${R.myState.name}</span></h1>`+
+      `<div class="rec">${W}<span class="d">–${D}</span><span class="l">–${L}</span></div>`+
+      `<div class="tier"><span class="ic">${icon}</span>${tier}</div>`+
+    `</div>`+
+    `<div class="formstrip"><span class="fl">Form</span>${form}</div>`+
+    `<div class="vxi"><h3>Your XI</h3>${xiRows}</div>`+
+    `<div class="vtiles"><h3>The season, match by match</h3><div class="tilegrid">${tiles}</div></div>`+
+    `<div class="vverdict">`+
+      `<div class="pull"><span class="lead">${note}</span>`+
+      (R.perfect ? 'Elite attack, strong bat, clean spine, real balance — everything landed.'
+                : `${best?'<b>'+best.p.name+'</b> carried this side. ':''}The verdict: <span class="risk">${weakLine}</span>.`)+
+      (R.finalNote?`<div style="margin-top:5px;font-size:11.5px;color:var(--muted)">The final was ${R.finalNote}.</div>`:'')+
+      `</div>`+
+      (records.length?`<div class="records"><h4>Records broken</h4>`+
+        records.map(r=>`<div class="lr"><span class="k">${r.k}</span><span class="v">${r.v}</span></div>`).join('')+
+      `</div>`:'')+
+      `<div class="ladder"><h4>Final ladder</h4>${ladderRows}</div>`+
+      (G.info==='expert'?'':`<div class="statrow">`+
+        `<div class="o"><div class="big">${Math.round(sc.BAT)}</div><div class="lab">Bat</div></div>`+
+        `<div class="o"><div class="big">${Math.round(sc.ATTACK)}</div><div class="lab">Attack</div></div>`+
+        `<div class="o"><div class="big">${Math.round(sc.SPINE)}</div><div class="lab">Spine</div></div>`+
+      `</div>`)+
+      `<div class="leaders">`+
+        (lead.runs?`<div class="lr"><span class="k">Most runs</span><span class="v">${lead.runs.n} · ${lead.runs.v}</span></div>`:'')+
+        (lead.wkts?`<div class="lr"><span class="k">Most wkts</span><span class="v">${lead.wkts.n} · ${lead.wkts.v}</span></div>`:'')+
+        (lead.best?`<div class="lr"><span class="k">Best figs</span><span class="v">${lead.best.who} ${lead.best.wkts}/${lead.best.runs}</span></div>`:'')+
+        `<div class="lr"><span class="k">Drafted</span><span class="v">${R.drafted} from ${R.myState.nick}</span></div>`+
+      `</div>`+
+      `<div style="font-size:11.5px;color:var(--muted);line-height:1.35">${replay}</div>`+
+    `</div>`+
+    `<div class="vfoot">`+
+      `<button class="btn ghost" id="btnSkip" aria-label="Skip the results reveal" hidden>Skip</button>`+
+      `<button class="btn primary" id="btnAgain" style="flex:none">Play again</button>`+
+      `<button class="btn ghost" id="btnShare">Share card</button>`+
+      `<span>real players · simulated scorecards</span>`+
+    `</div>`;
+
+  $('btnAgain').onclick=resetGame;
+
+  /* One delegated handler for the grid rather than eleven. A tile only opens
+     once it has landed - clicking a square that has not been revealed yet would
+     hand over the scorecard of a game you have not been shown. */
+  const grid=document.querySelector('#season .tilegrid');
+  const openAt=el=>{
+    if(!el || !el.classList.contains('in')) return;
+    const i=+el.dataset.i;
+    const c=cells[i];
+    if(!c || c.none) return;
+    openScorecard(c.m, me, c.final?'The final':'Game '+(i+1));
+  };
+  grid.addEventListener('click', e=>openAt(e.target.closest('.tile[data-i]')));
+  grid.addEventListener('keydown', e=>{
+    if(e.key!=='Enter' && e.key!==' ') return;
+    const el=e.target.closest('.tile[data-i]');
+    if(!el) return;
+    e.preventDefault();
+    openAt(el);
+  });
+
+  const shareTxt=`Sheffield Shield 11-0 ${icon} ${tier} — ${W}-${D}-${L} as the ${R.myState.nick}.\n`+
+    cells.map(c=>c.none?'–':c.res).join(' ');
+  $('btnShare').onclick=async()=>{
+    try{ await navigator.clipboard.writeText(shareTxt); toast('Share card copied'); }
+    catch(e){ toast(shareTxt); }
+  };
+}
+/* Results land one game at a time, form square and match tile together, so the
+   season plays out rather than appearing all at once. The final arrives last and
+   a beat slower — it's the punchline. Timer ids are kept and stamped with a
+   sequence number so Skip, a fresh game, or a second reveal can cut the pending
+   ones dead without stray callbacks firing into the next screen. */
+const REVEAL_LEAD=110, REVEAL_STEP=300, REVEAL_FINAL_BEAT=400;
+let revealTimers=[], revealSeq=0;
+function clearReveal(){
+  revealSeq++;
+  revealTimers.forEach(clearTimeout);
+  revealTimers=[];
+}
+/* The W-D-L is the punchline of the whole strip, so it lands with the last tile
+   and not a moment before. Skip brings it forward along with everything else. */
+function revealRecord(){
+  const r=document.querySelector('#season .rec');
+  if(r) r.classList.add('in');
+}
+function revealAllNow(){
+  clearReveal();
+  document.querySelectorAll('#season .fsq, #season .tile').forEach(el=>el.classList.add('in'));
+  revealRecord();
+  const b=$('btnSkip'); if(b) b.hidden=true;
+  celebrateIfWon('season');
+}
+function revealResults(n){
+  clearReveal();
+  const seq=revealSeq, btn=$('btnSkip');
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const squares=[...document.querySelectorAll('#season .fsq')];
+  const tiles=[...document.querySelectorAll('#season .tile')];
+  if(reduce){
+    squares.concat(tiles).forEach(el=>el.classList.add('in'));
+    revealRecord();
+    if(btn) btn.hidden=true;
+    celebrateIfWon('season');
+    return;
+  }
+  if(btn){ btn.hidden=false; btn.onclick=revealAllNow; }
+  const at=(fn,ms)=>revealTimers.push(setTimeout(()=>{ if(seq===revealSeq) fn(); }, ms));
+  squares.forEach((el,i)=>at(()=>el.classList.add('in'), REVEAL_LEAD+i*REVEAL_STEP));
+  let end=REVEAL_LEAD;
+  tiles.forEach((el,i)=>{
+    const last=i===n-1;
+    if(last) el.style.transitionDuration='.62s';
+    const t=REVEAL_LEAD+i*REVEAL_STEP+(last?REVEAL_FINAL_BEAT:0);
+    end=Math.max(end,t);
+    at(()=>el.classList.add('in'), t);
+  });
+  // once the last tile has finished its transition there is nothing left to skip
+  at(()=>{ revealRecord(); if(btn) btn.hidden=true; celebrateIfWon('season'); }, end+700);
+}
+
+/* ============================================================
+   GOLD CONFETTI
+   Fires at 11-0 and at no other time. A celebration that turns up for a good
+   season is not a celebration. Canvas rather
+   than a hundred and fifty DOM nodes: one paint a frame, and it tears itself
+   down the moment the last piece is past the bottom of the screen.
+
+   Bursts are keyed. Watching the final out and then walking into the season
+   screen earns one burst at each of those two moments, and a re-render of a
+   screen you have already seen earns none.
+   ============================================================ */
+const GOLDS = ['#d4a02a','#f2c14e','#ffe08a','#b8860b','#fff3cf'];
+const confettiUsed = new Set();
+let confettiRaf = 0;
+function stopConfetti(){
+  if(confettiRaf) cancelAnimationFrame(confettiRaf);
+  confettiRaf=0;
+  $('confetti').classList.remove('on');
+}
+function fireConfetti(key){
+  if(key){ if(confettiUsed.has(key)) return; confettiUsed.add(key); }
+  if(window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const cv=$('confetti'), ctx=cv.getContext && cv.getContext('2d');
+  if(!ctx) return;
+  if(confettiRaf) cancelAnimationFrame(confettiRaf);
+  let w=0, h=0;
+  const fit=()=>{
+    const dpr=Math.min(2, window.devicePixelRatio||1);
+    w=window.innerWidth; h=window.innerHeight;
+    cv.width=Math.round(w*dpr); cv.height=Math.round(h*dpr);
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+  };
+  fit();
+  /* Spread the start heights above the fold rather than dropping the lot in
+     one curtain — a real burst arrives in waves. */
+  const N = w<520 ? 90 : 150, bits=[];
+  for(let i=0;i<N;i++) bits.push({
+    x: Math.random()*w,
+    y: -20 - Math.random()*h*0.95,
+    vx: (Math.random()-0.5)*1.1,
+    vy: 2.1 + Math.random()*2.7,
+    w: 5 + Math.random()*6,
+    h: 8 + Math.random()*8,
+    rot: Math.random()*Math.PI*2,
+    vr: (Math.random()-0.5)*0.22,
+    sway: 0.6 + Math.random()*1.4,
+    phase: Math.random()*Math.PI*2,
+    c: GOLDS[(Math.random()*GOLDS.length)|0]
+  });
+  cv.classList.add('on');
+  const t0=performance.now(), LIFE=6000, FADE=1200;
+  const frame=now=>{
+    if(window.innerWidth!==w || window.innerHeight!==h) fit();
+    const t=now-t0;
+    ctx.clearRect(0,0,w,h);
+    ctx.globalAlpha = t>LIFE-FADE ? Math.max(0,(LIFE-t)/FADE) : 1;
+    let live=false;
+    for(const b of bits){
+      b.x += b.vx + Math.sin(now/420 + b.phase)*b.sway*0.35;
+      b.y += b.vy;
+      b.rot += b.vr;
+      if(b.y < h+30) live=true;
+      ctx.save();
+      ctx.translate(b.x, b.y);
+      ctx.rotate(b.rot);
+      ctx.fillStyle=b.c;
+      // the flutter: a piece turning edge-on pinches to nothing and back
+      ctx.fillRect(-b.w/2, -b.h/2, b.w*Math.abs(Math.cos(b.rot*0.8)), b.h);
+      ctx.restore();
+    }
+    if(live && t<LIFE){ confettiRaf=requestAnimationFrame(frame); }
+    else { ctx.clearRect(0,0,w,h); stopConfetti(); }
+  };
+  confettiRaf=requestAnimationFrame(frame);
+}
+/* Eleven from eleven and nothing less. A Shield won off a drawn final, or won
+   after a draw in the rounds, is a fine season and gets no confetti: the whole
+   point of the game is the perfect one, so the celebration is reserved for it.
+   R.perfect is ten round wins and the final won outright. */
+function celebrateIfWon(key){
+  if(G.season && G.season.perfect) fireConfetti(key);
+}
+
+function toast(msg){
+  const t=$('toast'); t.textContent=msg; t.classList.add('show');
+  clearTimeout(t._t); t._t=setTimeout(()=>t.classList.remove('show'),1600);
+}
+
+/* ---- wire up ---- */
+$('scClose').onclick=closeScorecard;
+$('scBack').onclick=closeScorecard;
+document.addEventListener('keydown', e=>{ if(e.key==='Escape') closeScorecard(); });
+$('btnSpin').onclick=()=>spinReels('both');
+$('rsAll').onclick=respinAll;
+$('rsState').onclick=respinState;
+$('rsEra').onclick=respinEra;
+$('btnRestart').onclick=resetGame;
+$('btnSeason').onclick=startSeason;
+$('btnMode').onclick=()=>{ $('start').classList.remove('gone'); };
+/* Two independent selectors now, so the handler is scoped to the group it was
+   clicked in — one shared handler clearing every .modecard on the page turned
+   picking a respin mode into unpicking your information mode. */
+const pickCard=id=>$(id).addEventListener('click', e=>{
+  const c=e.target.closest('.modecard'); if(!c) return;
+  $(id).querySelectorAll('.modecard').forEach(x=>x.classList.remove('on'));
+  c.classList.add('on');
+});
+pickCard('modes'); pickCard('rerollModes');
+const chosen=(id,fallback)=>{
+  const on=$(id).querySelector('.modecard.on');
+  return on ? on.dataset.v : fallback;
+};
+$('btnStart').onclick=()=>{
+  G.info = chosen('modes','classic');
+  G.reroll = chosen('rerollModes','both');
+  $('btnMode').textContent='Mode: '+(G.info==='expert'?'Expert':'Classic')+
+    (G.reroll==='split'?' · split':'');
+  $('start').classList.add('gone');
+  resetGame();
+};
+
+/* ---- boot ----
+   v4 spent a second at load solving a difficulty constant against a reference
+   bot, then cached it in localStorage. v5 has no such constant: difficulty is
+   whatever the match model and the rival bands produce, and the one dial there
+   is (DIFF.rival) is solved offline by sim-test.js and baked in. So the page
+   just opens. */
+(function boot(){
+  // the icons on the front-page card come from the same source as the buttons
+  $('frontPin').innerHTML=ICON.pin;
+  $('frontCal').innerHTML=ICON.cal;
+  $('btnStart').disabled=false;
+  $('btnStart').textContent='START DRAFT';
+})();
+</script>
+</body>
+</html>
